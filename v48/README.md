@@ -4,7 +4,7 @@
 
 **Kurs:** AWS, MOV25
 
-**Datum:** 2026-11-26
+**Datum:** 2026-11-28
 
 **Repo:** https://github.com/80idralt/aws/tree/master/v48
 
@@ -189,7 +189,7 @@ Siffran är antalet dimensioner. 1 är värdet för hela gruppen. Det är det la
 
 Alla larm skickar mejl både vid ALARM och när de går tillbaka till OK. Varför jag valde just de här gränserna står under [Varför jag har valt som jag gjort](#varför-jag-har-valt-som-jag-gjort).
 
-Larmen i kontot 26 november, med skalningens två larm under:
+Larmen i kontot 26 november:
 
 ```powershell
 aws cloudwatch describe-alarms --alarm-name-prefix novatrix- `
@@ -207,6 +207,8 @@ aws cloudwatch describe-alarms --alarm-name-prefix novatrix- `
 |  novatrix-unhealthy |  OK |  1.0   |
 +---------------------+-----+--------+
 ```
+
+Skalningens två larm börjar inte med `novatrix-`. Dem hämtade jag med `--alarm-name-prefix TargetTracking` och samma query:
 
 ```
 +---------------------------------------------------------+--------------------+--------+
@@ -639,7 +641,7 @@ Klart. Sidan: http://novatrix-alb-2019584294.eu-north-1.elb.amazonaws.com (versi
 
 Lastbalanseraren fick ett nytt namn. Dashboarden, larmen och sajtkollen följde med av sig själva.
 
-Fyra larm gick direkt till OK. Sajtkollen gick först till ALARM 19:21 och sedan till OK 19:24:
+Fyra larm gick direkt till OK. Sajtkollen gick först till ALARM 19:21 och sedan till OK 19:24.
 
 Inkorgen efter ombyggnaden, alla från AWS Notifications:
 
