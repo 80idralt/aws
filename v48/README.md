@@ -724,6 +724,21 @@ Jag jämförde tre sätt att köra WordPress utan att sköta servrar på samma s
 | ECS på egna EC2-servrar | Nej | Då kör vi containrar men har kvar servrarna under dem. Det är just servrarna jag vill bli av med |
 | Fargate | Ja | Containrar utan servrar. AWS sköter allt under. Det passar en app som ska gå hela tiden |
 
+I dag installerar varje ny server allt själv med user data. Med Fargate gör jag installationen en gång, i en image. Sedan startar Fargate samma image varje gång. Så här skiljer det sig:
+
+| Det här | I dag med EC2 | Med Fargate |
+|---|---|---|
+| Hur WordPress kommer på plats | Varje server installerar själv med user data | Installerat en gång i en image |
+| Beskrivningen av hur den körs | Launch template | Task definition |
+| Det som håller rätt antal igång | Auto Scaling-gruppen | ECS-tjänsten |
+| Vad lastbalanseraren pekar på | Servrar | IP-adresser, en per task |
+| Tid för en ny att bli redo | Flera minuter | Oftast under en minut |
+| Linux och uppdateringar | Vi | AWS |
+| SSH-nyckel och SSH-regel | Behövs | Finns inte |
+| CloudWatch-agenten | Behövs för minne och disk | Behövs inte, ECS mäter själv |
+| Databasen och EFS | RDS och EFS | Samma, inget ändras |
+| Kostnad i månaden | 17,11 USD | 39,63 USD |
+
 ### Så skulle flytten gå till
 
 Jag har inte byggt det här, men så här skulle jag göra:
