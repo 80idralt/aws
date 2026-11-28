@@ -189,7 +189,7 @@ Siffran är antalet dimensioner. 1 är värdet för hela gruppen. Det är det la
 
 Alla larm skickar mejl både vid ALARM och när de går tillbaka till OK. Varför jag valde just de här gränserna står under [Varför jag har valt som jag gjort](#varför-jag-har-valt-som-jag-gjort).
 
-Larmen i kontot 26 november:
+Larmen i kontot efter ombyggnaden:
 
 ```powershell
 aws cloudwatch describe-alarms --alarm-name-prefix novatrix- `
@@ -318,11 +318,11 @@ Varje server skriver till en egen ström som heter som serverns id. Då vet jag 
 
 Loggarna söks i CloudWatch Log Analytics, som tidigare hette Logs Insights. Frågorna finns i `logs-insights.txt`. Alla fyra filtrerar bort lastbalanserarens health checks. De är flera i minuten och dränker annars de riktiga besökarna.
 
-**Fråga 1, anrop per svarskod.** Den här körde jag 24 november, en timme bakåt i `/novatrix/httpd/access`:
+**Fråga 1, anrop per svarskod.** Den här körde jag före lasttestet, en timme bakåt i `/novatrix/httpd/access`:
 
 ```
 filter @message not like /ELB-HealthChecker/
-| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, proto, status, bytes, rest
+| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, http, status, size, rest
 | stats count(*) as requests by status
 | sort requests desc
 ```
@@ -354,11 +354,11 @@ i-035cba3178bc5a56c   17
 
 Lastbalanseraren delar alltså jämnt mellan de två servrarna.
 
-**Fråga 3, de senaste serverfelen.** Den letar efter svar mellan 500 och 599. Den körde jag 25 november, tre timmar bakåt med hela lasttestet:
+**Fråga 3, de senaste serverfelen.** Den letar efter svar mellan 500 och 599. Den körde jag efter lasttestet, tre timmar bakåt:
 
 ```
 filter @message not like /ELB-HealthChecker/
-| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, proto, status, bytes, rest
+| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, http, status, size, rest
 | filter status like /^5/
 | sort @timestamp desc
 | limit 20
@@ -386,7 +386,7 @@ Ett urval av de 20 raderna, en per server:
 ```
 Complete: Showing 20 of 20 matched.
 
-Tid       @logStream           @message (förkortat, 25 november)
+Tid       @logStream           @message (förkortat)
 18:22:01  i-0348fba29652887c3  [core:notice] AH00094: Command line: '/usr/sbin/httpd ...'
 18:21:59  i-091c8d4a56cc8e31d  [core:notice] AH00094: Command line: '/usr/sbin/httpd ...'
 18:05:42  i-096f0f000d0bffe66  [core:notice] AH00094: Command line: '/usr/sbin/httpd ...'
@@ -504,7 +504,7 @@ Ordningen är nu nät, data, webb, skala, övervakning. Rivningen går tvärtom 
 
 ### Först i konsolen, sedan som kod
 
-Jag byggde inte allt som kod direkt. 24 november gjorde jag larmkedjan för hand först, för att se vad varje val betyder:
+Jag byggde inte allt som kod direkt. Jag gjorde larmkedjan för hand först, för att se vad varje val betyder:
 
 1. SNS: ämnet `novatrix-larm` och en prenumeration med e-post. Jag bekräftade i mejlet tills den stod som Confirmed.
 2. CloudWatch, Create alarm: `novatrix-cpu-hog` på CPUUtilization under By Auto Scaling Group, Average, 5 minuter, över 70. Under Configure actions en notifiering för In alarm och en för OK till samma ämne.
@@ -938,7 +938,7 @@ Fråga 3 i `logs-insights.txt` stoppade med "Failed". Den nya Log Analytics godt
 
 ```
 filter @message not like /ELB-HealthChecker/
-| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, proto, status, bytes, rest
+| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, http, status, size, rest
 | filter status like /^5/
 | sort @timestamp desc
 | limit 20

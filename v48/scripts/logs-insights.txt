@@ -3,7 +3,7 @@
 
 # 1. Requests per status code, without the load balancer's health checks
 filter @message not like /ELB-HealthChecker/
-| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, proto, status, bytes, rest
+| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, http, status, size, rest
 | stats count(*) as requests by status
 | sort requests desc
 
@@ -13,7 +13,7 @@ filter @message not like /ELB-HealthChecker/
 
 # 3. The latest server errors, 500 to 599
 filter @message not like /ELB-HealthChecker/
-| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, proto, status, bytes, rest
+| parse @message '* - - [*] "* * *" * * *' as ip, time, method, path, http, status, size, rest
 | filter status like /^5/
 | sort @timestamp desc
 | limit 20
