@@ -1,0 +1,215 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Nordvik data. Passwords in Secrets Manager, a Multi-AZ database in the
+  private subnets, EFS for uploaded files and an S3 bucket for backups.
+  Stack name: nordvik-data. Needs nordvik-natverk.
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+  BackupBucketName:
+    Type: String
+    Default: nordvik-backup-80idralt-01
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+  # The free plan allows only 1 day. The 30 days are covered by the
+  # nightly dump to S3. In production this is set to 30.
+  DbBackupDays:
+    Type: Number
+    Default: 1
+    Description: RDS automatic backups in days. 1 on the free plan, 30 in production.
+
+Resources:
+
+  # ---------- Passwords ----------
+
+  # AWS makes up the database password. No person sees it and
+  # it is never written in a file.
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name: !Sub ${Prefix}-db-secret
+      Description: Database user for WordPress
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "wpadmin"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+
+  # The WordPress admin login, used when the first server installs WordPress
+  WpAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name: !Sub ${Prefix}-wpadmin-secret
+      Description: WordPress admin user for the portal
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "nordvik-admin"}'
+        GenerateStringKey: password
+        PasswordLength: 20
+        ExcludePunctuation: true
+
+  # ---------- Database ----------
+
+  # The database may only live in the private subnets
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Sub ${Prefix}-db-subnets
+      DBSubnetGroupDescription: Private subnets for the database
+      SubnetIds:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-private-a-id
+        - !ImportValue
+          Fn::Sub: ${Prefix}-private-b-id
+
+  # Multi-AZ: a standby copy in the other zone takes over by itself
+  # if a zone goes down. Automatic backups as many days as DbBackupDays.
+  # The password is read from the secret when the stack is deployed.
+  # DeletionPolicy Delete because I tear the environment down every day.
+  # In production this would be Snapshot.
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub ${Prefix}-db
+      Engine: mariadb
+      DBInstanceClass: !Ref DbInstanceClass
+      MultiAZ: true
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: wordpress
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-db-sg-id
+      PubliclyAccessible: false
+      BackupRetentionPeriod: !Ref DbBackupDays
+      DeletionProtection: false
+
+  # ---------- Shared files ----------
+
+  # Uploaded images and documents. Regional EFS keeps the files in
+  # several zones. Files not used for 30 days move to a cheaper class.
+  # Backup of the files goes to S3, see the backup bucket below.
+  # DeletionPolicy Delete because the environment is torn down every day.
+  FileSystem:
+    Type: AWS::EFS::FileSystem
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Encrypted: true
+      PerformanceMode: generalPurpose
+      ThroughputMode: elastic
+      LifecyclePolicies:
+        - TransitionToIA: AFTER_30_DAYS
+      FileSystemTags:
+        - Key: Name
+          Value: !Sub ${Prefix}-efs
+
+  # One mount target in each private subnet, only the EFS security group
+  MountTargetA:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref FileSystem
+      SubnetId: !ImportValue
+        Fn::Sub: ${Prefix}-private-a-id
+      SecurityGroups:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-efs-sg-id
+
+  MountTargetB:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref FileSystem
+      SubnetId: !ImportValue
+        Fn::Sub: ${Prefix}-private-b-id
+      SecurityGroups:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-efs-sg-id
+
+  # ---------- Backup bucket ----------
+
+  # Private and encrypted. Versioning keeps old copies if a file is
+  # overwritten, so a server can never destroy a backup.
+  # db/ = nightly database dumps, removed after 30 days.
+  # files/ = copy of the uploaded files, old versions removed after 30 days.
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref BackupBucketName
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: db-dumps-30-days
+            Status: Enabled
+            Prefix: db/
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: old-versions-30-days
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  # Only encrypted connections (HTTPS) to the bucket
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub ${BackupBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+# The web stack reads these with !ImportValue
+Outputs:
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export:
+      Name: !Sub ${Prefix}-db-endpoint
+  DbSecretArn:
+    Value: !Ref DbSecret
+    Export:
+      Name: !Sub ${Prefix}-db-secret-arn
+  WpAdminSecretArn:
+    Value: !Ref WpAdminSecret
+    Export:
+      Name: !Sub ${Prefix}-wpadmin-secret-arn
+  EfsId:
+    Value: !Ref FileSystem
+    Export:
+      Name: !Sub ${Prefix}-efs-id
+  BackupBucketName:
+    Value: !Ref BackupBucket
+    Export:
+      Name: !Sub ${Prefix}-backup-bucket
