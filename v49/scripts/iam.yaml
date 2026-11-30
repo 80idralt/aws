@@ -1,0 +1,228 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Nordvik IAM. Groups and users for IT operations and the external consultant,
+  and the four roles: drift, konsult, web servers and the site check Lambda.
+  Stack name: nordvik-iam.
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+  BackupBucketName:
+    Type: String
+    Default: nordvik-backup-80idralt-01
+    Description: The backup bucket (created in the data stack)
+
+Resources:
+
+  # ---------- IT operations (3 people) ----------
+
+  # The admin role. Users can only step into it with MFA, and every
+  # step in is logged in CloudTrail. Max one hour, then step in again.
+  DriftRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-drift-role
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: sts:AssumeRole
+            Condition:
+              Bool:
+                aws:MultiFactorAuthPresent: "true"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+      Policies:
+        # All data must stay in Sweden. Everything outside eu-north-1 is denied,
+        # except global services that have no region (IAM, billing and so on).
+        - PolicyName: only-sweden
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Deny
+                NotAction:
+                  - iam:*
+                  - sts:*
+                  - budgets:*
+                  - ce:*
+                  - cloudfront:*
+                  - route53:*
+                  - support:*
+                  - health:*
+                  - organizations:*
+                  - account:*
+                Resource: "*"
+                Condition:
+                  StringNotEquals:
+                    aws:RequestedRegion: eu-north-1
+
+  # The group gives no rights of its own, only the right to step into the role
+  DriftGroup:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: !Sub ${Prefix}-drift
+      Policies:
+        - PolicyName: assume-drift-role
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !GetAtt DriftRole.Arn
+
+  DriftUser1:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub ${Prefix}-drift-1
+      Groups:
+        - !Ref DriftGroup
+
+  DriftUser2:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub ${Prefix}-drift-2
+      Groups:
+        - !Ref DriftGroup
+
+  DriftUser3:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub ${Prefix}-drift-3
+      Groups:
+        - !Ref DriftGroup
+
+  # ---------- External consultant ----------
+
+  # Read only: instances, alarms and logs. Not ReadOnlyAccess,
+  # because that one can also read the backups in S3.
+  KonsultRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-konsult-role
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: sts:AssumeRole
+            Condition:
+              Bool:
+                aws:MultiFactorAuthPresent: "true"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEC2ReadOnlyAccess
+        - arn:aws:iam::aws:policy/CloudWatchReadOnlyAccess
+        - arn:aws:iam::aws:policy/CloudWatchLogsReadOnlyAccess
+
+  KonsultGroup:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: !Sub ${Prefix}-konsult
+      Policies:
+        - PolicyName: assume-konsult-role
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !GetAtt KonsultRole.Arn
+
+  KonsultUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub ${Prefix}-konsult-1
+      Groups:
+        - !Ref KonsultGroup
+
+  # ---------- Web servers ----------
+
+  # Only EC2 can use this role. No keys are stored on the servers,
+  # AWS hands out short-lived keys that change by themselves.
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-web-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Memory, disk, logs and the backup metric to CloudWatch
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: web-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Read the database password and the WordPress admin password
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-db-secret-*
+                  - !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-wpadmin-secret-*
+              # Read and write backups, but never delete
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BackupBucketName}
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BackupBucketName}/*
+
+  WebInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub ${Prefix}-web-profile
+      Roles:
+        - !Ref WebRole
+
+  # ---------- Site check Lambda ----------
+
+  # Write its own logs, and send metrics only to its own namespace
+  SajtkollRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-sajtkoll-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: put-sajtkoll-metrics
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: Nordvik/Sajtkoll
+
+Outputs:
+  WebProfileName:
+    Value: !Ref WebInstanceProfile
+    Export:
+      Name: !Sub ${Prefix}-web-profile-name
+  SajtkollRoleArn:
+    Value: !GetAtt SajtkollRole.Arn
+    Export:
+      Name: !Sub ${Prefix}-sajtkoll-role-arn
+  DriftRoleArn:
+    Value: !GetAtt DriftRole.Arn
+  KonsultRoleArn:
+    Value: !GetAtt KonsultRole.Arn
