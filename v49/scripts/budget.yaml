@@ -1,0 +1,58 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Nordvik budget. Max cost per month with email warnings.
+  Budgets is a global service and can only be made with CloudFormation
+  in us-east-1. It holds no Nordvik data, all data stays in eu-north-1.
+  Stack name: nordvik-budget (region us-east-1).
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+  AlarmEmail:
+    Type: String
+    Description: My own email while building, Nordvik's operations email in production
+  BudgetLimit:
+    Type: Number
+    Default: 120
+    Description: Max cost per month in USD
+
+Resources:
+
+  # Max 120 USD a month. Email at 80 % and 100 % of the real cost,
+  # and when AWS predicts that the month will go over 100 %.
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${Prefix}-budget
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetLimit
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlarmEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlarmEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlarmEmail

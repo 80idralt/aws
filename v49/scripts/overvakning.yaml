@@ -1,0 +1,332 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Nordvik monitoring. Alarms by email, a dashboard and a Lambda that checks
+  the portal from the outside. The budget is in budget.yaml.
+  Stack name: nordvik-overvakning. Needs nordvik-iam and nordvik-webb.
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+  AlarmEmail:
+    Type: String
+    Description: My own email while building, Nordvik's operations email in production
+
+Resources:
+
+  # ---------- Email ----------
+
+  # All alarms go here. The email must be confirmed once (link in the mail).
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${Prefix}-larm
+
+  AlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  # ---------- The three alarms the task asks for ----------
+
+  # CPU over 70 % for 5 minutes, average of the group.
+  # Scaling aims at 50 %, so this alarm means scaling is not enough.
+  CpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-cpu
+      AlarmDescription: >
+        CPU over 70 % for 5 minutes. Action: check that the group has scaled out
+        (max 6). If it is at 6, find out why the load is so high.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !ImportValue
+            Fn::Sub: ${Prefix}-asg-name
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 70
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # Memory over 80 % on the worst server (from the CloudWatch agent)
+  MemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-minne
+      AlarmDescription: >
+        Memory over 80 % on at least one server. Action: look at the error log,
+        replace the server if it does not recover.
+      Namespace: CWAgent
+      MetricName: mem_used_percent
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !ImportValue
+            Fn::Sub: ${Prefix}-asg-name
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # Disk over 80 % on the worst server (from the CloudWatch agent)
+  DiskAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-disk
+      AlarmDescription: >
+        Disk over 80 % on at least one server. Action: check the logs in /var/log,
+        replace the server if needed. Uploaded files are on EFS, not on this disk.
+      Namespace: CWAgent
+      MetricName: disk_used_percent
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !ImportValue
+            Fn::Sub: ${Prefix}-asg-name
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # ---------- Extra alarms ----------
+
+  # A server does not answer the load balancer for 3 minutes in a row
+  UnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-unhealthy
+      AlarmDescription: >
+        A server does not answer the health check. Action: Auto Scaling replaces it
+        by itself, check the activity history if it happens again.
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - Name: TargetGroup
+          Value: !ImportValue
+            Fn::Sub: ${Prefix}-tg-full-name
+        - Name: LoadBalancer
+          Value: !ImportValue
+            Fn::Sub: ${Prefix}-alb-full-name
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # The portal does not answer from the outside, two checks in a row.
+  # No data counts as down, a silent check is as bad as a failed one.
+  SajtkollAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-sajtkoll
+      AlarmDescription: >
+        The portal does not answer from the outside. Action: open the portal,
+        check the load balancer and the servers.
+      Namespace: Nordvik/Sajtkoll
+      MetricName: Available
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # No successful backup in the last 25 hours
+  BackupAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${Prefix}-backup
+      AlarmDescription: >
+        No successful backup in 25 hours. Action: read the log group
+        /nordvik/backup and run the backup by hand.
+      Namespace: Nordvik/Backup
+      MetricName: BackupOK
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 25
+      DatapointsToAlarm: 25
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  # ---------- Site check Lambda (first cloud native step) ----------
+
+  SajtkollLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Prefix}-sajtkoll
+      RetentionInDays: 30
+
+  # Opens the portal like a tenant would, and reports if it answered and how fast
+  SajtkollFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: SajtkollLogGroup
+    Properties:
+      FunctionName: !Sub ${Prefix}-sajtkoll
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 20
+      Role: !ImportValue
+        Fn::Sub: ${Prefix}-sajtkoll-role-arn
+      Environment:
+        Variables:
+          SITE_URL: !ImportValue
+            Fn::Sub: ${Prefix}-site-url
+      Code:
+        ZipFile: |
+          import os
+          import time
+          import urllib.request
+          import boto3
+
+          cloudwatch = boto3.client("cloudwatch")
+
+          def handler(event, context):
+              url = os.environ["SITE_URL"]
+              start = time.time()
+              try:
+                  with urllib.request.urlopen(url, timeout=10) as answer:
+                      available = 1 if answer.status == 200 else 0
+              except Exception as error:
+                  print("Site check failed:", error)
+                  available = 0
+              ms = (time.time() - start) * 1000
+
+              cloudwatch.put_metric_data(
+                  Namespace="Nordvik/Sajtkoll",
+                  MetricData=[
+                      {"MetricName": "Available", "Value": available, "Unit": "Count"},
+                      {"MetricName": "ResponseTimeMs", "Value": ms, "Unit": "Milliseconds"},
+                  ],
+              )
+              print("available", available, "response_ms", round(ms))
+              return {"available": available, "response_ms": round(ms)}
+
+  # Run the check every 5 minutes
+  SajtkollSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub ${Prefix}-sajtkoll-schema
+      ScheduleExpression: rate(5 minutes)
+      Targets:
+        - Id: sajtkoll
+          Arn: !GetAtt SajtkollFunction.Arn
+
+  # Allow the schedule to start the Lambda
+  SajtkollPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SajtkollFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SajtkollSchedule.Arn
+
+  # ---------- Dashboard ----------
+
+  # Alarms on top, then CPU, memory and disk, servers, and traffic
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${Prefix}-drift
+      DashboardBody: !Sub
+        - |
+          {
+            "widgets": [
+              {
+                "type": "alarm", "x": 0, "y": 0, "width": 24, "height": 3,
+                "properties": {
+                  "title": "Alarms",
+                  "alarms": [
+                    "${CpuAlarm.Arn}", "${MemoryAlarm.Arn}", "${DiskAlarm.Arn}",
+                    "${UnhealthyAlarm.Arn}", "${SajtkollAlarm.Arn}", "${BackupAlarm.Arn}"
+                  ]
+                }
+              },
+              {
+                "type": "metric", "x": 0, "y": 3, "width": 12, "height": 6,
+                "properties": {
+                  "title": "CPU, average of the group (%)",
+                  "region": "${AWS::Region}", "stat": "Average", "period": 300,
+                  "metrics": [["AWS/EC2", "CPUUtilization", "AutoScalingGroupName", "${AsgName}"]],
+                  "annotations": {"horizontal": [{"value": 70, "label": "Alarm"}]}
+                }
+              },
+              {
+                "type": "metric", "x": 12, "y": 3, "width": 12, "height": 6,
+                "properties": {
+                  "title": "Memory and disk, worst server (%)",
+                  "region": "${AWS::Region}", "stat": "Maximum", "period": 300,
+                  "metrics": [
+                    ["CWAgent", "mem_used_percent", "AutoScalingGroupName", "${AsgName}"],
+                    ["CWAgent", "disk_used_percent", "AutoScalingGroupName", "${AsgName}"]
+                  ],
+                  "annotations": {"horizontal": [{"value": 80, "label": "Alarm"}]}
+                }
+              },
+              {
+                "type": "metric", "x": 0, "y": 9, "width": 12, "height": 6,
+                "properties": {
+                  "title": "Healthy and unhealthy servers",
+                  "region": "${AWS::Region}", "stat": "Maximum", "period": 60,
+                  "metrics": [
+                    ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${TgFullName}", "LoadBalancer", "${AlbFullName}"],
+                    ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", "${TgFullName}", "LoadBalancer", "${AlbFullName}"]
+                  ]
+                }
+              },
+              {
+                "type": "metric", "x": 12, "y": 9, "width": 12, "height": 6,
+                "properties": {
+                  "title": "Requests and site check response time",
+                  "region": "${AWS::Region}",
+                  "metrics": [
+                    ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${AlbFullName}", {"stat": "Sum", "period": 300}],
+                    ["Nordvik/Sajtkoll", "ResponseTimeMs", {"stat": "Average", "period": 300, "yAxis": "right"}]
+                  ]
+                }
+              }
+            ]
+          }
+        - AsgName: !ImportValue
+            Fn::Sub: ${Prefix}-asg-name
+          TgFullName: !ImportValue
+            Fn::Sub: ${Prefix}-tg-full-name
+          AlbFullName: !ImportValue
+            Fn::Sub: ${Prefix}-alb-full-name
+
+Outputs:
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  DashboardName:
+    Value: !Ref Dashboard
