@@ -1,0 +1,469 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Nordvik web. Load balancer, launch template and Auto Scaling over two
+  Availability Zones, the CloudWatch agent settings, log groups and the
+  key pair. Stack name: nordvik-webb.
+  Needs nordvik-natverk, nordvik-iam and nordvik-data.
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: Nordvik measured 30 visitors per t3.micro at 70 % CPU
+  # The latest Amazon Linux 2023 is looked up at deploy time
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  # A new number gives a new launch template version, and the servers
+  # are replaced one at a time. Shown in /version.txt on every server.
+  AppVersion:
+    Type: String
+    Default: "1"
+
+Resources:
+
+  # ---------- Key pair ----------
+
+  # The private key is stored encrypted in Parameter Store,
+  # never as a file. Only used for troubleshooting with SSH.
+  KeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: !Sub ${Prefix}-key
+
+  # ---------- Logs and the CloudWatch agent ----------
+
+  # Log groups are made before any server starts. Kept 30 days, same as the backups.
+  AccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /${Prefix}/httpd/access
+      RetentionInDays: 30
+
+  ErrorLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /${Prefix}/httpd/error
+      RetentionInDays: 30
+
+  BackupLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /${Prefix}/backup
+      RetentionInDays: 30
+
+  # What the agent sends: memory and disk (per server and for the whole group)
+  # and three log files. ${!aws:...} is filled in by the agent, not by CloudFormation.
+  AgentConfig:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub AmazonCloudWatch-${Prefix}
+      Type: String
+      Value: !Sub |
+        {
+          "agent": {
+            "metrics_collection_interval": 60,
+            "run_as_user": "root"
+          },
+          "metrics": {
+            "namespace": "CWAgent",
+            "append_dimensions": {
+              "AutoScalingGroupName": "${!aws:AutoScalingGroupName}",
+              "InstanceId": "${!aws:InstanceId}"
+            },
+            "aggregation_dimensions": [["AutoScalingGroupName"]],
+            "metrics_collected": {
+              "mem": {
+                "measurement": ["mem_used_percent"]
+              },
+              "disk": {
+                "measurement": ["used_percent"],
+                "resources": ["/"]
+              }
+            }
+          },
+          "logs": {
+            "logs_collected": {
+              "files": {
+                "collect_list": [
+                  {
+                    "file_path": "/var/log/httpd/access_log",
+                    "log_group_name": "/${Prefix}/httpd/access",
+                    "log_stream_name": "{instance_id}"
+                  },
+                  {
+                    "file_path": "/var/log/httpd/error_log",
+                    "log_group_name": "/${Prefix}/httpd/error",
+                    "log_stream_name": "{instance_id}"
+                  },
+                  {
+                    "file_path": "/var/log/nordvik-backup.log",
+                    "log_group_name": "/${Prefix}/backup",
+                    "log_stream_name": "{instance_id}"
+                  }
+                ]
+              }
+            }
+          }
+        }
+
+  # ---------- Load balancer ----------
+
+  # The list of healthy servers. A server is healthy when the login page answers 200.
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub ${Prefix}-web-tg
+      VpcId: !ImportValue
+        Fn::Sub: ${Prefix}-vpc-id
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      HealthCheckPath: /wp-login.php
+      Matcher:
+        HttpCode: "200"
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      TargetGroupAttributes:
+        # 30 seconds is enough to finish ongoing requests before a server is removed
+        - Key: deregistration_delay.timeout_seconds
+          Value: "30"
+
+  # The only way in from the internet, in both public subnets
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub ${Prefix}-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-public-a-id
+        - !ImportValue
+          Fn::Sub: ${Prefix}-public-b-id
+      SecurityGroups:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-alb-sg-id
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # ---------- Launch template ----------
+
+  # The blueprint for every new server. No subnet here,
+  # the Auto Scaling group puts one server in each zone.
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${Prefix}-web-lt
+      VersionDescription: !Sub AppVersion ${AppVersion}
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyPair
+        IamInstanceProfile:
+          Name: !ImportValue
+            Fn::Sub: ${Prefix}-web-profile-name
+        SecurityGroupIds:
+          - !ImportValue
+            Fn::Sub: ${Prefix}-web-sg-id
+        # IMDSv2 only, protects the role keys on the server
+        MetadataOptions:
+          HttpTokens: required
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub ${Prefix}-web
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              #!/bin/bash
+              # Runs once when a new server starts. Every server runs the same
+              # script, so they all end up the same without anyone logging in.
+              # Everything is written to /var/log/cloud-init-output.log
+              set -euxo pipefail
+
+              # Web server, PHP, EFS helper, database client (for backup),
+              # CloudWatch agent, cron and cfn-signal
+              dnf install -y httpd php php-mysqlnd php-gd php-mbstring php-xml \
+                amazon-efs-utils mariadb105 amazon-cloudwatch-agent cronie aws-cfn-bootstrap
+
+              # Start the agent first, so we get data even if a later step fails
+              /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+                -a fetch-config -m ec2 -s -c ssm:${AgentConfig}
+
+              # WordPress core on the local disk. wp-content is put aside,
+              # it will live on EFS.
+              cd /tmp
+              curl -sSLo latest.tar.gz https://wordpress.org/latest.tar.gz
+              tar -xzf latest.tar.gz
+              mv /tmp/wordpress/wp-content /tmp/wp-content-start
+              cp -r /tmp/wordpress/. /var/www/html/
+
+              # WP-CLI installs WordPress without anyone clicking
+              curl -sSLo /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+              chmod +x /usr/local/bin/wp
+
+              # wp-config.php with the database user from Secrets Manager.
+              # set +x keeps the password out of the log.
+              set +x
+              DB_JSON=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+                --secret-id ${DbSecretArn} --query SecretString --output text)
+              DB_USER=$(echo "$DB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+              DB_PASS=$(echo "$DB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+              cd /var/www/html
+              cp wp-config-sample.php wp-config.php
+              sed -i "s/database_name_here/wordpress/" wp-config.php
+              sed -i "s/username_here/$DB_USER/" wp-config.php
+              sed -i "s/password_here/$DB_PASS/" wp-config.php
+              sed -i "s/localhost/${DbHost}/" wp-config.php
+              set -x
+
+              # Same login keys on all servers (a file on EFS), encrypted
+              # connection to the database (RDS demands it) and the site address
+              sed -i "/put your unique phrase here/d" wp-config.php
+              sed -i "/DB_COLLATE/a require __DIR__ . '/wp-content/nordvik-salts.php';" wp-config.php
+              sed -i "/DB_COLLATE/a define( 'MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL );" wp-config.php
+              sed -i "/DB_COLLATE/a define( 'WP_HOME', 'http://${LoadBalancer.DNSName}' );" wp-config.php
+              sed -i "/DB_COLLATE/a define( 'WP_SITEURL', 'http://${LoadBalancer.DNSName}' );" wp-config.php
+
+              # Apache owns the local files. Done before EFS is mounted,
+              # so we never walk through all uploaded files.
+              chown -R apache:apache /var/www/html
+
+              # Mount EFS on wp-content
+              WPC=/var/www/html/wp-content
+              mkdir -p $WPC
+              echo "${EfsId}:/ $WPC efs _netdev,noresvport,tls 0 0" >> /etc/fstab
+              for i in $(seq 1 10); do
+                mount -a && mountpoint -q $WPC && break
+                sleep 15
+              done
+              mountpoint -q $WPC
+
+              # The first server fills EFS, makes the login keys and installs
+              # WordPress. mkdir works for exactly one server, even if two start
+              # at the same second. On a running portal the folder already exists.
+              if mkdir $WPC/.nordvik-first 2>/dev/null; then
+                cp -r /tmp/wp-content-start/. $WPC/
+                mkdir -p $WPC/uploads
+                { echo "<?php"; curl -sS https://api.wordpress.org/secret-key/1.1/salt/; } > $WPC/nordvik-salts.tmp
+                mv $WPC/nordvik-salts.tmp $WPC/nordvik-salts.php
+                set +x
+                ADMIN_JSON=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+                  --secret-id ${WpAdminSecretArn} --query SecretString --output text)
+                ADMIN_USER=$(echo "$ADMIN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+                ADMIN_PASS=$(echo "$ADMIN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+                wp core install --path=/var/www/html --allow-root \
+                  --url="http://${LoadBalancer.DNSName}" --title="Nordvik hyresgastportal" \
+                  --admin_user="$ADMIN_USER" --admin_password="$ADMIN_PASS" \
+                  --admin_email=drift@nordvik.example --skip-email
+                set -x
+                # Give the files to Apache AFTER the install, since WordPress
+                # makes the uploads/year/month folder during the install (as root)
+                chown -R apache:apache $WPC
+              fi
+
+              # Every server waits until the keys exist and WordPress is installed
+              for i in $(seq 1 60); do
+                if [ -f $WPC/nordvik-salts.php ] && wp core is-installed --path=/var/www/html --allow-root; then
+                  break
+                fi
+                sleep 10
+              done
+              wp core is-installed --path=/var/www/html --allow-root
+
+              # Nightly backup script. The values from CloudFormation are already
+              # filled in. 'EOF' in quotes means bash does not touch the rest.
+              cat > /usr/local/bin/nordvik-backup.sh <<'EOF'
+              #!/bin/bash
+              # Nightly backup of the database and the uploaded files to S3.
+              # Runs on every server, but only the server that takes today's
+              # lock on EFS does the work.
+              set -euo pipefail
+              DAY=$(date +%F)
+              mkdir -p /var/www/html/wp-content/.backup-locks
+              if ! mkdir /var/www/html/wp-content/.backup-locks/$DAY 2>/dev/null; then
+                echo "$DAY another server runs the backup today"
+                exit 0
+              fi
+              echo "$DAY backup starts"
+
+              # Database dump over an encrypted connection. The password is
+              # given in a variable, so it never shows in the process list.
+              DB_JSON=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+                --secret-id ${DbSecretArn} --query SecretString --output text)
+              DB_USER=$(echo "$DB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+              export MYSQL_PWD=$(echo "$DB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+              mysqldump --ssl --single-transaction -h ${DbHost} -u "$DB_USER" wordpress | gzip > /tmp/db-$DAY.sql.gz
+              aws s3 cp --no-progress /tmp/db-$DAY.sql.gz s3://${BackupBucket}/db/$DAY.sql.gz
+              rm /tmp/db-$DAY.sql.gz
+
+              # Uploaded files, only new and changed files are sent
+              aws s3 sync --no-progress /var/www/html/wp-content/uploads s3://${BackupBucket}/files/uploads
+
+              # Tell CloudWatch that the backup worked. No metric = alarm.
+              aws cloudwatch put-metric-data --region ${AWS::Region} \
+                --namespace Nordvik/Backup --metric-name BackupOK --value 1
+              echo "$DAY backup done"
+              EOF
+              chmod +x /usr/local/bin/nordvik-backup.sh
+
+              # Every night at 02:30 UTC (03:30 in Sweden)
+              echo "30 2 * * * root /usr/local/bin/nordvik-backup.sh >> /var/log/nordvik-backup.log 2>&1" > /etc/cron.d/nordvik-backup
+
+              # Which version and which server answers. Used to follow a rollout.
+              TOKEN=$(curl -sS -X PUT http://169.254.169.254/latest/api/token \
+                -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+              ID=$(curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" \
+                http://169.254.169.254/latest/meta-data/instance-id)
+              AZ=$(curl -sS -H "X-aws-ec2-metadata-token: $TOKEN" \
+                http://169.254.169.254/latest/meta-data/placement/availability-zone)
+              echo "v${AppVersion} $ID $AZ" > /var/www/html/version.txt
+              chown apache:apache /var/www/html/version.txt
+
+              # Start PHP, the web server and cron
+              systemctl enable --now php-fpm httpd crond
+
+              # Tell CloudFormation that this server works, but only when
+              # WordPress answers 200 here. No signal = the change is rolled back.
+              for i in $(seq 1 30); do
+                if curl -sf -o /dev/null http://localhost/wp-login.php; then
+                  break
+                fi
+                sleep 10
+              done
+              curl -sf -o /dev/null http://localhost/wp-login.php
+              /opt/aws/bin/cfn-signal -e 0 --region ${AWS::Region} \
+                --stack ${AWS::StackName} --resource WebGroup
+            - EfsId: !ImportValue
+                Fn::Sub: ${Prefix}-efs-id
+              DbHost: !ImportValue
+                Fn::Sub: ${Prefix}-db-endpoint
+              DbSecretArn: !ImportValue
+                Fn::Sub: ${Prefix}-db-secret-arn
+              WpAdminSecretArn: !ImportValue
+                Fn::Sub: ${Prefix}-wpadmin-secret-arn
+              BackupBucket: !ImportValue
+                Fn::Sub: ${Prefix}-backup-bucket
+
+  # ---------- Auto Scaling ----------
+
+  # 2 to 6 servers over both zones (decision 1).
+  # 2 = one per zone, 6 = 120 visitors at 50 % CPU even if a zone is gone.
+  WebGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    # The log groups must exist before the first server starts sending logs
+    DependsOn:
+      - AccessLogGroup
+      - ErrorLogGroup
+      - BackupLogGroup
+    # The stack is not done until both servers say that WordPress answers
+    CreationPolicy:
+      ResourceSignal:
+        Count: 2
+        Timeout: PT20M
+    # A new launch template version replaces the servers one at a time.
+    # At least one server always serves visitors, and the next server is
+    # not touched until the new one has signalled that WordPress answers.
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        WaitOnResourceSignals: true
+        PauseTime: PT20M
+        # The group must not scale or replace servers by itself in the middle of a rollout
+        SuspendProcesses:
+          - HealthCheck
+          - ReplaceUnhealthy
+          - AZRebalance
+          - AlarmNotification
+          - ScheduledActions
+    Properties:
+      AutoScalingGroupName: !Sub ${Prefix}-web-asg
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: "2"
+      MaxSize: "6"
+      VPCZoneIdentifier:
+        - !ImportValue
+          Fn::Sub: ${Prefix}-public-a-id
+        - !ImportValue
+          Fn::Sub: ${Prefix}-public-b-id
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      # Replace servers that the load balancer finds sick.
+      # 10 minutes to start, since the first server also installs WordPress.
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 600
+
+  # More servers when the average CPU goes over 50 %,
+  # well before the alarm at 70 %
+  CpuPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WebGroup
+      PolicyType: TargetTrackingScaling
+      EstimatedInstanceWarmup: 300
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
+
+  # The month-end peak (25th to 2nd) is known in advance,
+  # so 4 servers are ready before the visitors come
+  MonthEndStart:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !Ref WebGroup
+      Recurrence: "0 6 25 * *"
+      TimeZone: Europe/Stockholm
+      MinSize: 4
+
+  MonthEndStop:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !Ref WebGroup
+      Recurrence: "0 0 3 * *"
+      TimeZone: Europe/Stockholm
+      MinSize: 2
+
+# The monitoring stack reads these with !ImportValue
+Outputs:
+  SiteUrl:
+    Value: !Sub http://${LoadBalancer.DNSName}
+    Export:
+      Name: !Sub ${Prefix}-site-url
+  AsgName:
+    Value: !Ref WebGroup
+    Export:
+      Name: !Sub ${Prefix}-asg-name
+  AlbFullName:
+    Value: !GetAtt LoadBalancer.LoadBalancerFullName
+    Export:
+      Name: !Sub ${Prefix}-alb-full-name
+  TargetGroupFullName:
+    Value: !GetAtt TargetGroup.TargetGroupFullName
+    Export:
+      Name: !Sub ${Prefix}-tg-full-name
+  KeyPairId:
+    Value: !GetAtt KeyPair.KeyPairId
