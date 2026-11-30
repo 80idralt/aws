@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700" viewBox="0 0 1000 700" font-family="Segoe UI, Arial, sans-serif" font-size="15">
+  <defs>
+    <marker id="pil" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#455A64"/>
+    </marker>
+  </defs>
+
+  <rect width="1000" height="700" fill="#FFFFFF"/>
+
+  <!-- Users -->
+  <rect x="300" y="20" width="160" height="44" rx="10" fill="#ECEFF1" stroke="#607D8B"/>
+  <text x="380" y="48" text-anchor="middle">Hyresgäster</text>
+  <rect x="500" y="20" width="160" height="44" rx="10" fill="#FFEBEE" stroke="#E57373"/>
+  <text x="580" y="48" text-anchor="middle">IT-drift (kontoret)</text>
+
+  <!-- AWS region -->
+  <rect x="20" y="90" width="960" height="590" rx="14" fill="none" stroke="#FB8C00" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="38" y="114" fill="#E65100">AWS Stockholm</text>
+
+  <!-- VPC -->
+  <rect x="40" y="125" width="660" height="540" rx="12" fill="#FAFAFA" stroke="#8E24AA" stroke-width="1.5"/>
+  <text x="56" y="148" fill="#6A1B9A">nordvik-vpc</text>
+
+  <!-- Load balancer -->
+  <rect x="90" y="165" width="560" height="44" rx="10" fill="#FFF3E0" stroke="#FB8C00" stroke-width="1.5"/>
+  <text x="370" y="193" text-anchor="middle">Lastbalanserare</text>
+
+  <!-- Zones -->
+  <text x="200" y="236" text-anchor="middle" font-size="13" fill="#78909C">Zon a</text>
+  <text x="540" y="236" text-anchor="middle" font-size="13" fill="#78909C">Zon b</text>
+  <line x1="370" y1="225" x2="370" y2="650" stroke="#B0BEC5" stroke-dasharray="5 5"/>
+
+  <!-- Public subnets -->
+  <rect x="60" y="245" width="290" height="150" rx="10" fill="#E8F5E9" stroke="#66BB6A"/>
+  <text x="74" y="266" font-size="13" fill="#2E7D32">Publikt subnät</text>
+  <rect x="390" y="245" width="290" height="150" rx="10" fill="#E8F5E9" stroke="#66BB6A"/>
+  <text x="404" y="266" font-size="13" fill="#2E7D32">Publikt subnät</text>
+
+  <!-- Auto Scaling around the servers -->
+  <rect x="80" y="278" width="580" height="104" rx="10" fill="none" stroke="#FB8C00" stroke-dasharray="6 4"/>
+  <text x="370" y="373" text-anchor="middle" font-size="13" fill="#E65100">Auto Scaling, 2 till 6 servrar</text>
+
+  <rect x="120" y="292" width="160" height="56" rx="10" fill="#FFFFFF" stroke="#FB8C00" stroke-width="1.5"/>
+  <text x="200" y="326" text-anchor="middle">Webbserver</text>
+  <rect x="460" y="292" width="160" height="56" rx="10" fill="#FFFFFF" stroke="#FB8C00" stroke-width="1.5"/>
+  <text x="540" y="326" text-anchor="middle">Webbserver</text>
+
+  <!-- Private subnets -->
+  <rect x="60" y="420" width="290" height="230" rx="10" fill="#E3F2FD" stroke="#42A5F5"/>
+  <text x="74" y="441" font-size="13" fill="#1565C0">Privat subnät</text>
+  <rect x="390" y="420" width="290" height="230" rx="10" fill="#E3F2FD" stroke="#42A5F5"/>
+  <text x="404" y="441" font-size="13" fill="#1565C0">Privat subnät</text>
+
+  <rect x="120" y="460" width="160" height="56" rx="10" fill="#EDE7F6" stroke="#7E57C2" stroke-width="1.5"/>
+  <text x="200" y="494" text-anchor="middle">Databas aktiv</text>
+  <rect x="460" y="460" width="160" height="56" rx="10" fill="#EDE7F6" stroke="#7E57C2" stroke-width="1.5"/>
+  <text x="540" y="494" text-anchor="middle">Databas reserv</text>
+  <line x1="280" y1="488" x2="460" y2="488" stroke="#7E57C2" stroke-dasharray="5 4" marker-end="url(#pil)"/>
+  <text x="370" y="478" text-anchor="middle" font-size="12" fill="#5E35B1">kopia</text>
+
+  <rect x="120" y="565" width="500" height="56" rx="10" fill="#E0F2F1" stroke="#26A69A" stroke-width="1.5"/>
+  <text x="370" y="599" text-anchor="middle">EFS, delad disk för bilder och dokument</text>
+
+  <!-- Services on the right -->
+  <rect x="730" y="165" width="225" height="56" rx="10" fill="#FFFFFF" stroke="#78909C"/>
+  <text x="842" y="199" text-anchor="middle">Lösenord (Secrets)</text>
+  <rect x="730" y="245" width="225" height="56" rx="10" fill="#FFFFFF" stroke="#78909C"/>
+  <text x="842" y="279" text-anchor="middle">Backup i S3, 30 dagar</text>
+  <rect x="730" y="325" width="225" height="56" rx="10" fill="#FFFFFF" stroke="#78909C"/>
+  <text x="842" y="359" text-anchor="middle">CloudWatch, larm och loggar</text>
+  <rect x="730" y="425" width="225" height="56" rx="10" fill="#FFFFFF" stroke="#78909C"/>
+  <text x="842" y="459" text-anchor="middle">Mejl till driften</text>
+  <rect x="730" y="525" width="225" height="56" rx="10" fill="#FFFFFF" stroke="#78909C"/>
+  <text x="842" y="559" text-anchor="middle">Sajtkoll (Lambda)</text>
+
+  <!-- Arrows -->
+  <line x1="380" y1="64" x2="380" y2="165" stroke="#455A64" stroke-width="1.8" marker-end="url(#pil)"/>
+  <line x1="580" y1="64" x2="580" y2="140" stroke="#E57373" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="580" y1="140" x2="680" y2="140" stroke="#E57373" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="680" y1="140" x2="680" y2="320" stroke="#E57373" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="680" y1="320" x2="622" y2="320" stroke="#E57373" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#pil)"/>
+  <text x="590" y="82" font-size="12" fill="#C62828">SSH bara från kontoret</text>
+
+  <line x1="200" y1="209" x2="200" y2="292" stroke="#455A64" stroke-width="1.8" marker-end="url(#pil)"/>
+  <line x1="540" y1="209" x2="540" y2="292" stroke="#455A64" stroke-width="1.8" marker-end="url(#pil)"/>
+
+  <line x1="200" y1="348" x2="200" y2="460" stroke="#455A64" stroke-width="1.8" marker-end="url(#pil)"/>
+  <line x1="165" y1="348" x2="165" y2="565" stroke="#26A69A" stroke-width="1.8" marker-end="url(#pil)"/>
+  <line x1="500" y1="348" x2="282" y2="470" stroke="#455A64" stroke-width="1.8" marker-end="url(#pil)"/>
+  <line x1="575" y1="348" x2="575" y2="565" stroke="#26A69A" stroke-width="1.8" marker-end="url(#pil)"/>
+
+  <line x1="660" y1="300" x2="730" y2="193" stroke="#78909C" stroke-width="1.5" marker-end="url(#pil)"/>
+  <line x1="660" y1="315" x2="730" y2="273" stroke="#78909C" stroke-width="1.5" marker-end="url(#pil)"/>
+  <line x1="660" y1="330" x2="730" y2="353" stroke="#78909C" stroke-width="1.5" marker-end="url(#pil)"/>
+  <line x1="842" y1="381" x2="842" y2="425" stroke="#78909C" stroke-width="1.5" marker-end="url(#pil)"/>
+  <line x1="730" y1="553" x2="715" y2="553" stroke="#78909C" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <line x1="715" y1="553" x2="715" y2="187" stroke="#78909C" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <line x1="715" y1="187" x2="650" y2="187" stroke="#78909C" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#pil)"/>
+</svg>
