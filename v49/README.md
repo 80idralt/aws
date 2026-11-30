@@ -18,6 +18,8 @@ Portalen körs på 2 till 6 servrar i två zoner bakom en lastbalanserare. Datab
 
 Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Databasen bytte zon på 28 sekunder. Under last växte gruppen från 2 till 6 servrar och krympte igen. En ny version rullades ut utan avbrott. Hela miljön revs och byggdes upp från noll på 25 minuter.
 
+Allt ligger i regionen eu-north-1 i Stockholm. Driften beräknas kosta 107.65 USD i månaden. Alla resurser heter `nordvik-` följt av syftet, till exempel `nordvik-vpc`, `nordvik-web`, `nordvik-db` och `nordvik-alb`. Backup-bucketen heter `nordvik-backup-80idralt-01`, eftersom S3-namn måste vara unika i hela AWS.
+
 ![Arkitektur](images/arkitektur.svg)
 
 ## Innehåll
@@ -34,11 +36,14 @@ Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Datab
 10. [Delmoment 6: Skalbarhet och tillgänglighet](#delmoment-6-skalbarhet-och-tillgänglighet)
 11. [Delmoment 7: Central monitorering](#delmoment-7-central-monitorering)
 12. [Delmoment 8: Cloud native](#delmoment-8-cloud-native)
-13. [Kostnad](#kostnad)
-14. [Avgränsningar](#avgränsningar)
-15. [Fel jag hittade och rättade](#fel-jag-hittade-och-rättade)
-16. [Så återskapar du miljön](#så-återskapar-du-miljön)
-17. [Filer](#filer)
+13. [Defense in depth i hela lösningen](#defense-in-depth-i-hela-lösningen)
+14. [Det här sker automatiskt](#det-här-sker-automatiskt)
+15. [All data i Sverige](#all-data-i-sverige)
+16. [Kostnad](#kostnad)
+17. [Avgränsningar](#avgränsningar)
+18. [Fel jag hittade och rättade](#fel-jag-hittade-och-rättade)
+19. [Så återskapar du miljön](#så-återskapar-du-miljön)
+20. [Filer](#filer)
 
 ## Underlaget och mina beslut
 
@@ -46,11 +51,15 @@ Uppgiften säger att valen ska utgå från verksamhetsunderlaget. Därför räkn
 
 En t3.micro klarar ungefär 30 samtidiga besökare innan CPU går över 70 procent. Vid månadsskiftet kommer upp mot 120 besökare. Det blir 120 delat med 30, alltså 4 servrar precis vid 70 procent. Men larmet ska gå vid 70 procent i 5 minuter. Om servrarna ligger där hela toppen tjuter larmet hela tiden. Därför siktar skalningen på 50 procent. Då klarar en server ungefär 21 besökare och 120 besökare kräver 6 servrar.
 
-Dagtid är det bara 10 till 20 besökare och en server skulle räcka. Men portalen ska tåla att en server eller en zon faller bort. Därför står det alltid minst en server i varje zon.
+Dagtid är det bara 10 till 20 besökare och en server skulle räcka. På natten är det nästan inga. Men portalen ska tåla att en server eller en zon faller bort. Därför står det alltid minst en server i varje zon, även på natten.
+
+Toppen på 120 besökare kommer inte bara vid månadsskiftet. Den kan också komma vid en större driftstörning, när många hyresgäster loggar in samtidigt för att anmäla fel. Den toppen går inte att planera. Därför räcker inte bara ett schema, CPU-målet måste också kunna skala ut på egen hand.
+
+Datan är liten men växer. Databasen är 2 GB och växer med 100 MB i månaden. Om fem år är den ungefär 8 GB, så 20 GB disk räcker länge. De uppladdade filerna är 20 GB och växer med 500 MB i månaden. EFS växer av sig själv och kostar bara för det som används. Backupen ska sparas i 30 dagar utanför servrarna.
 
 | Beslut | Mitt val | Varför |
 |---|---|---|
-| 1. Servrar | t3.micro, minst 2, högst 6, CPU-mål 50 %, minst 4 från den 25:e till den 2:a | En per zon för robusthet. 6 räcker för 120 besökare. Toppen är känd i förväg så servrarna står redo innan besökarna kommer. |
+| 1. Servrar | t3.micro, minst 2, högst 6, CPU-mål 50 %, minst 4 från den 25:e till den 2:a | En per zon för robusthet. 6 räcker för 120 besökare. Månadsskiftet är känt i förväg så servrarna står redo. Driftstörningar fångas av CPU-målet. |
 | 2. Databas | RDS MariaDB Multi-AZ | Med en databas i en zon går portalen ner om zonen faller. Multi-AZ byter zon av sig själv. |
 | 3. Backup | Databasdump och nya filer till S3 varje natt, versioning, 30 dagar | Uppgiften kräver backup av både databas och filer utanför servrarna. Bara ändrade filer skickas, så det blir billigt. |
 | 4. IAM | Fyra roller: drift, konsult, webbservrar och sajtkoll | Personer får rättigheter först när de kliver in i rollen med MFA. Servrarna har inga nycklar. |
@@ -81,11 +90,11 @@ RDS är en hanterad databas. AWS sköter servern under den, patchar och tar back
 
 ## Del A: VM, containers och serverless
 
-En **virtuell maskin** är en hel dator i mjukvara med eget operativsystem. Det är det Nordvik har nu med EC2. Jag bestämmer allt, men jag ansvarar också för allt. Operativsystemet måste uppdateras och agenten skötas. En ny server tar några minuter att starta.
+En virtuell maskin är en hel dator i mjukvara med eget operativsystem. Det är det Nordvik har nu med EC2. Jag bestämmer allt, men jag ansvarar också för allt. Operativsystemet måste uppdateras och agenten skötas. En ny server tar några minuter att starta.
 
-En **container** packar bara programmet och det det behöver. Flera containers delar på samma operativsystem. De startar på sekunder och blir likadana överallt. Med ECS på Fargate sköter AWS även maskinerna under containrarna, så det finns inget operativsystem för Nordvik att patcha.
+En container packar bara programmet och det det behöver. Flera containers delar på samma operativsystem. De startar på sekunder och blir likadana överallt. Med ECS på Fargate sköter AWS även maskinerna under containrarna, så det finns inget operativsystem för Nordvik att patcha.
 
-**Serverless** betyder att det inte finns någon server att tänka på alls. Koden körs när något händer och kostar bara när den körs. Lambda-sajtkollen kör 8 640 gånger i månaden och hamnar inom gratisnivån.
+Serverless betyder att det inte finns någon server att tänka på alls. Koden körs när något händer och kostar bara när den körs. Lambda-sajtkollen kör 8 640 gånger i månaden och hamnar inom gratisnivån.
 
 Ju längre upp man går desto mindre underhåll blir det, men också mindre kontroll. WordPress är byggt för att köra hela tiden på en webbserver med en disk. Det passar en VM eller en container, men inte Lambda utan att bygga om sajten.
 
@@ -108,6 +117,8 @@ User data-skriptet bygger varje server på samma sätt. Det installerar Apache o
 Den första servern installerar WordPress med WP-CLI. Ingen behöver klicka i installationen. Den ser att den är först genom en mapp på EFS: `mkdir` lyckas för exakt en server, även om två startar samma sekund. Samma server skapar en fil med inloggningsnycklar på EFS. Alla servrar använder den, annars skulle en hyresgäst bli utloggad när lastbalanseraren skickar hen till en annan server.
 
 Sist skriver servern `version.txt` och skickar en signal till CloudFormation när WordPress svarar 200. Stacken blir inte klar förrän båda servrarna har signalerat.
+
+Med best practice menar jag det här. Ingen server konfigureras för hand och ingen server är viktigare än någon annan. All data som ska finnas kvar ligger utanför servern, i RDS och EFS. Lösenord ligger i Secrets Manager och inte i koden. Servern använder en roll i stället för nycklar. Anslutningen till databasen är krypterad. Sajtens adress och inloggningsnycklarna är samma på alla servrar. Varje server rapporterar själv att den fungerar innan den tar emot besökare. WordPress driftsätts som det är, jag har bara gjort inställningar i `wp-config.php`.
 
 ```bash
 # Tell CloudFormation that this server works, but only when
@@ -166,36 +177,61 @@ Konsulten fungerar på samma sätt med `nordvik-konsult-role`. Jag valde bort AW
 
 Servrarna har `nordvik-web-role`. Den får läsa de två hemligheterna och läsa och skriva i backup-bucketen. Den får aldrig radera. Lambdan har `nordvik-sajtkoll-role`, som bara får skicka mätvärden till sin egen namespace. Inga användare har nycklar eller lösenord i koden. De skapas när en riktig person börjar.
 
-Jag verifierade med IAM:s policysimulator:
+### Så samverkar rollerna
+
+Rollerna hänger ihop i kedjor. En IT-tekniker loggar in som sin användare, som inte får göra något. Med MFA kliver hen in i `nordvik-drift-role` och får tillfälliga nycklar i en timme. Med dem kan hen till exempel köra `deploy.ps1`. CloudFormation bygger då servrar som får `nordvik-web-role` genom en instance profile. Servern använder sin roll för att hämta databasens lösenord, skicka mätvärden och lägga backup i S3. Lambdan använder sin egen roll för att skicka sajtkollens mätvärden. Ingen del har mer än den behöver och ingenstans finns en nyckel som kan läcka.
+
+I konsolen kliver IT-drift in i rollen med Switch role. I terminalen ser det ut så här. Kontonumret hämtas i första raden, så det behöver inte stå i repot. Koden efter `--token-code` är den som MFA-appen visar just då:
+
+```powershell
+$acc = aws sts get-caller-identity --query Account --output text
+aws sts assume-role --role-arn "arn:aws:iam::${acc}:role/nordvik-drift-role" `
+    --role-session-name nordvik-drift-1 `
+    --serial-number "arn:aws:iam::${acc}:mfa/nordvik-drift-1" --token-code 123456
+```
+
+### Verifiering
+
+Jag verifierade med IAM:s policysimulator. Utskrifterna är förkortade till själva resultatet:
 
 ```text
 --- IT-drift user without the role: no rights ---
 |  ec2:TerminateInstances |  implicitDeny  |
---- IT-drift user: may step into the drift role, not the konsult role ---
-|  sts:AssumeRole (nordvik-drift-role)   |  allowed       |
-|  sts:AssumeRole (nordvik-konsult-role) |  implicitDeny  |
---- Drift role in Sweden ---
+|  sts:AssumeRole         |  implicitDeny  |
+--- IT-drift user -> drift role ---
+|  sts:AssumeRole |  allowed  |
+--- IT-drift user -> konsult role ---
+|  sts:AssumeRole |  implicitDeny  |
+--- Drift role in Sweden: can administer ---
 |  ec2:RunInstances     |  allowed  |
 |  rds:DeleteDBInstance |  allowed  |
---- Drift role in Ireland ---
+--- Drift role in Ireland: denied ---
 |  ec2:RunInstances     |  explicitDeny  |
 |  rds:CreateDBInstance |  explicitDeny  |
---- Konsult role ---
+--- Konsult role: read yes, change and backups no ---
 |  ec2:DescribeInstances     |  allowed       |
 |  cloudwatch:DescribeAlarms |  allowed       |
 |  logs:FilterLogEvents      |  allowed       |
 |  ec2:TerminateInstances    |  implicitDeny  |
 |  s3:GetObject              |  implicitDeny  |
---- Web role on the backup bucket ---
+--- Web role: backup read and write yes, delete no ---
 |  s3:PutObject    |  allowed       |
 |  s3:GetObject    |  allowed       |
 |  s3:DeleteObject |  implicitDeny  |
---- Site check role ---
-|  cloudwatch:PutMetricData (Nordvik/Sajtkoll) |  allowed       |
-|  cloudwatch:PutMetricData (AWS/EC2)          |  implicitDeny  |
+--- Site check role: own namespace yes ---
+|  cloudwatch:PutMetricData |  allowed  |
+--- Site check role: other namespace no ---
+|  cloudwatch:PutMetricData |  implicitDeny  |
+--- MFA required to step into the roles ---
+{ "Bool": { "aws:MultiFactorAuthPresent": "true" } }
+--- No access keys on any Nordvik user ---
+nordvik-drift-1 keys: 0
+nordvik-drift-2 keys: 0
+nordvik-drift-3 keys: 0
+nordvik-konsult-1 keys: 0
 ```
 
-Ordet explicitDeny för Irland visar att Sverige-regeln slår ut AdministratorAccess. Ett uttryckligt nej vinner alltid i IAM.
+Den första kontrollen frågade om användaren får kliva in i vilken roll som helst. Svaret är nej, eftersom gruppen bara får kliva in i en enda roll. Ordet explicitDeny för Irland visar att Sverige-regeln slår ut AdministratorAccess. Ett uttryckligt nej vinner alltid i IAM.
 
 ## Delmoment 3: Nätverk och säkerhet
 
@@ -254,6 +290,24 @@ MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username
 MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:password}}"
 ```
 
+```text
+PS> aws rds describe-db-instances --db-instance-identifier nordvik-db --query "DBInstances[0].{...}" --output table
+|  BackupDays  |  1            |
+|  Class       |  db.t3.micro  |
+|  Encrypted   |  True         |
+|  Engine      |  mariadb      |
+|  MultiAZ     |  True         |
+|  Public      |  False        |
+|  StandbyZone |  eu-north-1a  |
+|  Status      |  available    |
+|  Version     |  11.8.9       |
+|  Zone        |  eu-north-1b  |
+```
+
+Den aktiva databasen stod i 1b och reserven i 1a. MariaDB 11.8 kräver krypterad anslutning, därför har WordPress inställningen `MYSQL_CLIENT_FLAGS` och backupen `--ssl`. Varför BackupDays är 1 står under Avgränsningar.
+
+Databasen har 20 GB disk. Med Nordviks tillväxt på 100 MB i månaden räcker den i många år. Disken går att göra större utan avbrott om det behövs. EFS har ingen fast storlek. Den växer med de 500 MB filer som tillkommer varje månad och kostar bara för det som ligger där.
+
 De uppladdade filerna ligger på EFS. Filer som inte rörts på 30 dagar flyttas till en billigare lagringsklass. Jag laddade upp en bild via en server och den fanns på båda:
 
 ```text
@@ -283,7 +337,36 @@ PS> aws s3 ls s3://nordvik-backup-80idralt-01 --recursive --human-readable
 2026-11-30 11:21:00  133.4 KiB db/2026-11-30.sql.gz
 2026-11-30 11:21:01  797.5 KiB files/uploads/2026/11/Skarmbild-2026-11-30-111257-1024x749.png
 ...
+
+PS> aws s3api get-bucket-lifecycle-configuration --bucket nordvik-backup-80idralt-01 `
+      --query "Rules[].{Id:ID,Filter:Filter}" --output json
+[
+    { "Id": "db-dumps-30-days",     "Filter": { "Prefix": "db/" } },
+    { "Id": "old-versions-30-days", "Filter": { "Prefix": "" } }
+]
 ```
+
+Backupen gick att se i S3. Så här återställs den om databasen eller filerna skulle förstöras. Kommandona körs på en av webbservrarna, som redan har rätt att läsa backupen. Jag har inte kört en hel återställning i tentan, men kommandona är samma som backupskriptet använder åt andra hållet.
+
+```bash
+# Database: fetch the dump and load it into RDS over TLS.
+# The server role may read the secret, the address is taken from wp-config.php.
+export AWS_DEFAULT_REGION=eu-north-1
+SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id nordvik-db-secret \
+  --query SecretString --output text)
+DB_USER=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+export MYSQL_PWD=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+DB_HOST=$(sudo grep DB_HOST /var/www/html/wp-config.php | cut -d"'" -f4)
+aws s3 cp s3://nordvik-backup-80idralt-01/db/2026-11-30.sql.gz - | gunzip \
+  | mysql --ssl -h "$DB_HOST" -u "$DB_USER" wordpress
+
+# Files: copy the uploaded files back to EFS
+sudo aws s3 sync s3://nordvik-backup-80idralt-01/files/uploads \
+  /var/www/html/wp-content/uploads --region eu-north-1
+sudo chown -R apache:apache /var/www/html/wp-content/uploads
+```
+
+Om en fil har skrivits över finns den gamla versionen kvar i 30 dagar. Den hittas med `aws s3api list-object-versions`.
 
 ## Delmoment 5: IaC
 
@@ -324,9 +407,30 @@ Done. The portal: http://nordvik-alb-1652345484.eu-north-1.elb.amazonaws.com
 
 Från tomt konto till fungerande portal tog det 25 minuter utan ett enda steg i konsolen.
 
+Koden är versionshanterad i det här repot. Varje stack har en egen commit, så att det går att se när en del kom till och vad som ändrades:
+
+```text
+PS> git log --oneline -- v49
+d608209 v49: dokumentation av Nordviks portal
+0530138 v49: arkitekturskiss, dashboard och kostnadskalkyl
+d38936d v49: skript som bygger och river hela miljön
+5238f03 v49: larm, dashboard, sajtkoll och budget på 120 USD
+01516fa v49: webbservrar med Auto Scaling, nattlig backup och utrullning
+861f16a v49: Multi-AZ-databas, EFS och backup-bucket med versioning
+983c5a6 v49: IAM med fyra roller, MFA och Sverige-lås för IT-drift
+062820e v49: nätverk för Nordvik med NACL och security groups i kedja
+```
+
 ## Delmoment 6: Skalbarhet och tillgänglighet
 
-Gruppen har 2 till 6 servrar över två zoner. Skalningen siktar på 50 procent CPU. Ett schema höjer minimum till 4 den 25:e klockan 06 och sänker det till 2 den 3:e, eftersom Nordvik vet när toppen kommer.
+Gruppen har 2 till 6 servrar över två zoner. Skalningen siktar på 50 procent CPU. Ett schema höjer minimum till 4 den 25:e klockan 06 och sänker det till 2 den 3:e, eftersom Nordvik vet när toppen kommer. En topp vid en driftstörning kommer utan förvarning. Den tar CPU-målet hand om. Det är det jag testade med lasttestet nedan. På natten står de två servrarna kvar, en per zon, så att portalen tål ett bortfall även då.
+
+```text
+PS> aws autoscaling describe-scheduled-actions --auto-scaling-group-name nordvik-web-asg `
+      --query "ScheduledUpdateGroupActions[].{When:Recurrence,TimeZone:TimeZone,Min:MinSize}" --output table
+|  2  |  Europe/Stockholm  |  0 0 3 * *   |
+|  4  |  Europe/Stockholm  |  0 6 25 * *  |
+```
 
 ### En server faller
 
@@ -382,6 +486,12 @@ Jag lät båda servrarna jobba med full CPU i 15 minuter, som en topp. Auto Scal
 
 Gruppen nådde taket 6, precis det jag räknat fram för 120 besökare. CPU-larmet gick 11:51 och blev OK igen 11:57 när lasten var fördelad. Efter lasten togs servrarna bort en i taget. Portalen svarade hela tiden.
 
+Under lasten. CPU har passerat 70 procent, CPU-larmet är rött och gruppen har gått från 2 till 4 servrar:
+
+![Dashboard under lasttestet](images/dashboard-under-lasttest.png)
+
+Efter lasten. Alla sex larm är gröna och hela förloppet syns, CPU upp och ner och servrarna 2, 4, 6 och sedan färre:
+
 ![Dashboard efter lasttestet](images/dashboard-efter-lasttest.png)
 
 ### Ny version utan avbrott
@@ -422,6 +532,31 @@ CloudWatch-agenten skickar minne och disk för varje server och för hela gruppe
 
 Minne och disk larmar på den sämsta servern, eftersom en enda server med fullt minne kan krascha. Varje larm har en åtgärd i beskrivningen, så den som får mejlet vet vad hen ska göra. Larmen mejlar både när något går fel och när det är över.
 
+Alla larm går till SNS-ämnet `nordvik-larm`. Mottagaren är parametern `AlarmEmail`. Under arbetet är det min egen e-post. Vid driftsättning körs `deploy.ps1` med Nordviks driftmejl. Adressen skrivs aldrig i koden, den anges när skriptet körs. Mottagaren måste bekräfta mejlet från AWS en gång.
+
+```text
+--- Email subscription confirmed ---
+|  Confirmed | Protocol   |
+|  True      |  email     |
+
+--- The agent sends memory and disk ---
+PS> aws cloudwatch list-metrics --namespace CWAgent --recently-active PT3H `
+      --query "Metrics[].[MetricName,length(Dimensions)]" --output table
+|  disk_used_percent  |  1 |
+|  mem_used_percent   |  2 |
+|  disk_used_percent  |  5 |
+|  mem_used_percent   |  2 |
+|  mem_used_percent   |  1 |
+|  disk_used_percent  |  5 |
+
+--- Logs from every server, collected in one place ---
+PS> aws logs describe-log-streams --log-group-name /nordvik/httpd/access --query "logStreams[].logStreamName" --output table
+|  i-02af2885cbde99f4a  |
+|  i-05ab1eb9189cee0b9  |
+```
+
+En dimension betyder hela gruppen. Det är den larmen tittar på. Två dimensioner är minnet per server och fem är disken per server.
+
 ```text
 PS> aws cloudwatch describe-alarms --alarm-name-prefix nordvik- `
       --query "MetricAlarms[].[AlarmName,MetricName,Statistic,Period,EvaluationPeriods,ComparisonOperator,Threshold]" `
@@ -457,11 +592,68 @@ Steg 0 är redan gjort. Allt utom webbservrarna är hanterade tjänster: RDS, EF
 
 Steg 1 är också gjort. Småjobb körs serverless. Sajtkollen är en Lambda som EventBridge startar var 5:e minut. Den kräver ingen server och kostar i praktiken inget.
 
-Steg 2 är det jag rekommenderar härnäst. WordPress flyttas till containers i ECS på Fargate. Avbilden ligger i ECR. Samma lastbalanserare, databas och EFS används. Då finns inget operativsystem för IT-drift att patcha och en ny version är en ny container som startar på sekunder i stället för minuter. Flytten berör bara webblagret, resten av lösningen står kvar. Det gör risken liten. Nackdelen är att Fargate kostar mer per timme än EC2 för samma kapacitet. Den kostnaden ska vägas mot de timmar IT-drift slipper lägga på servrarna.
+```text
+PS> aws lambda invoke --function-name nordvik-sajtkoll --cli-binary-format raw-in-base64-out sajtkoll-svar.json
+200
+PS> Get-Content sajtkoll-svar.json
+{"available": 1, "response_ms": 280}
+PS> aws events describe-rule --name nordvik-sajtkoll-schema --query "{Schedule:ScheduleExpression,State:State}" --output table
+|  rate(5 minutes) |  ENABLED  |
+```
+
+Steg 2 är det jag rekommenderar härnäst. WordPress flyttas till containers i ECS på Fargate. Avbilden ligger i ECR. Samma lastbalanserare, databas och EFS används. Då finns inget operativsystem för IT-drift att patcha och en ny version är en ny container som startar på sekunder i stället för minuter. Flytten berör bara webblagret, resten av lösningen står kvar. Det gör risken liten.
+
+Det blir också säkrare. Det finns ingen SSH in till containrarna, så port 22 och nyckeln försvinner helt. Varje container får en egen roll, precis som servrarna har i dag. Avbilden byggs en gång och är likadan överallt, så ingen server kan ha glidit iväg från de andra.
+
+Nackdelen är priset. I Pricing Calculator för Stockholm kostar två Fargate-tasks med 0.5 vCPU och 1 GB minne dygnet runt ungefär 40 USD i månaden. Två t3.micro kostar ungefär 17 USD. Mellanskillnaden på drygt 20 USD i månaden motsvarar mindre än en timmes arbete för IT-drift. Den tiden läggs i dag på att patcha och felsöka servrar, så jag bedömer att flytten lönar sig. Men med dagens upplägg hamnar driften på ungefär 130 USD, alltså över taket på 120. Därför är steg 2 något Nordvik behöver besluta om, med en större budget eller med räkningen för sparad arbetstid som underlag. Det är också skälet till att jag byggde portalen på EC2 nu.
 
 Steg 3 är på sikt. Händelsestyrda jobb, till exempel att en Lambda förminskar bilder när de laddas upp till S3.
 
 Jag valde bort att köra hela WordPress i Lambda. Det kräver att sajten byggs om. Uppgiften säger att WordPress ska driftsättas som den är.
+
+## Defense in depth i hela lösningen
+
+Defense in depth betyder att ett enda misstag inte räcker för att något ska gå förlorat. Jag har inte bara gjort det i nätverket, utan i varje del.
+
+| Del | Lagren | Vad det skyddar mot |
+|---|---|---|
+| Nätverk | Route tables, NACL, security groups i kedja | Att någon når servrar eller databas direkt från internet |
+| Admin-åtkomst | SSH bara från AdminCidr i både NACL och security group, nyckel i Parameter Store | Inloggningsförsök från resten av internet |
+| Identitet | Användare utan egna rättigheter, roller med MFA, en timme i taget, Sverige-lås | Ett stulet lösenord, en admin som har rättigheter i onödan |
+| Servrar | Roll i stället för nycklar, IMDSv2, inga lösenord i koden | Att nycklar eller lösenord läcker från en server |
+| Databas | Privat subnät, ej publik, bara `web-sg`, TLS, krypterad disk, Multi-AZ | Avlyssning, åtkomst utifrån, att en zon faller |
+| Backup | Versioning, ingen rätt att radera, bara HTTPS, blockerad publik åtkomst, 30 dagar | Att en hackad server eller ett misstag förstör backupen |
+| Drift | Larm, central loggning, budget | Att ett fel eller en kostnad går obemärkt förbi |
+
+Jag testade de flesta lagren från utsidan och med policysimulatorn. Resultaten står under delmoment 2 och 3.
+
+## Det här sker automatiskt
+
+Uppgiften ber om att en väsentlig del av lösningen automatiseras. Nästan inget i driften görs för hand:
+
+| Vad | Hur | Utan automatisering hade man |
+|---|---|---|
+| Hela miljön | `deploy.ps1` och `destroy.ps1` | klickat i konsolen i timmar |
+| WordPress-installationen | WP-CLI, admin-lösenordet slumpas i Secrets Manager | fyllt i installationssidan efter varje ombyggnad |
+| Nya servrar | User data, samma för alla | loggat in och konfigurerat varje server |
+| Databasens lösenord | Slumpas av AWS, läses direkt av databasen och servrarna | skrivit in och delat ut lösenordet för hand |
+| Skalning | CPU-mål 50 procent och schema för månadsskiftet | startat servrar för hand den 25:e |
+| Ersättning av trasiga servrar | Auto Scaling med hälsokoll | upptäckt och bytt servern själv |
+| Backup | Cron varje natt med lås på EFS | kommit ihåg att ta backup |
+| Ny version | Rullande byte med signaler och automatisk återställning | bytt servrar för hand och hoppats |
+| Larm | Mejl när något går fel och när det är över | suttit och tittat på grafer |
+| Sajtkoll | Lambda var 5:e minut | fått veta när hyresgästerna ringer |
+
+## All data i Sverige
+
+Alla stackar utom budgeten byggs i eu-north-1, som är Stockholm. Där ligger servrarna, databasen med sin reserv, EFS, backupen, loggarna, mätvärdena, hemligheterna och Lambdan. Inget kopieras till en annan region.
+
+```text
+PS> aws s3api get-bucket-location --bucket nordvik-backup-80idralt-01
+{ "LocationConstraint": "eu-north-1" }
+```
+
+IAM och Budgets är globala tjänster. De innehåller behörigheter och ett kostnadstak, men ingen av Nordviks data. IT-drifts roll nekar dessutom allt utanför eu-north-1, så ingen kan av misstag skapa en databas eller en bucket i en annan region.
 
 ## Kostnad
 
@@ -506,6 +698,9 @@ Gratisnivån är inte medräknad. De första 100 GB trafik ut och Lambda-körnin
 - Användarna har inga lösenord, nycklar eller MFA-enheter i koden. Det är hemligheter som skapas när en riktig person börjar.
 - Databasen, EFS och backup-bucketen tas bort när stacken rivs, eftersom jag rev miljön varje dag. I drift ska databasen ha `DeletionPolicy: Snapshot` och bucketen `Retain`, så att data överlever en rivning.
 - Lasttestet gjordes med full CPU på servrarna och inte med riktiga besökare.
+- En zon går inte att stänga av hos AWS. Zonbortfallet visade jag med en tvingad failover av databasen och med att en server i en zon ersattes.
+- Återställningen från backupen är beskriven men inte körd i tentan.
+- CloudTrail används med sin standardhistorik på 90 dagar. Jag har inte byggt en egen trail som sparar loggarna längre.
 
 ## Fel jag hittade och rättade
 
@@ -522,7 +717,7 @@ Backupens logg i CloudWatch blev full av förloppsrader från `aws s3`. Jag lade
 
 ## Så återskapar du miljön
 
-Du behöver AWS CLI version 2 och PowerShell 7. Logga in med `aws login` och använd regionen eu-north-1.
+Du behöver AWS CLI version 2, PowerShell 7 och ett konto med rätt att skapa allt i stackarna, till exempel IT-drifts roll. Logga in med `aws login` och använd regionen eu-north-1. Om PowerShell vägrar köra skript, kör först `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 1. Klona repot och gå till skripten:
 
@@ -584,4 +779,6 @@ aws ssm get-parameter --name "/ec2/keypair/$kid" --with-decryption --query Param
 | [scripts/deploy.ps1](scripts/deploy.ps1) | Bygger allt |
 | [scripts/destroy.ps1](scripts/destroy.ps1) | River allt |
 | [images/arkitektur.svg](images/arkitektur.svg) | Arkitekturskissen |
+| [images/dashboard-under-lasttest.png](images/dashboard-under-lasttest.png) | Dashboarden när CPU-larmet gick |
+| [images/dashboard-efter-lasttest.png](images/dashboard-efter-lasttest.png) | Dashboarden efter lasttestet |
 | [kostnadskalkyl.pdf](kostnadskalkyl.pdf) | Kostnadskalkylen från AWS Pricing Calculator |
