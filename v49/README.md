@@ -114,7 +114,7 @@ Larmen gör att någon får veta innan hyresgästerna ringer. Gränserna kommer 
 
 Värdmiljön är en launch template (`nordvik-web-lt`) och en Auto Scaling-grupp (`nordvik-web-asg`). Den senaste Amazon Linux 2023 slås upp när stacken byggs, så ingen gammal avbild används. Servrarna kräver IMDSv2, vilket skyddar rollens nycklar på servern. Serverns disk är krypterad, eftersom `wp-config.php` med databasens lösenord ligger där.
 
-WordPress version är låst med parametern `WordPressVersion`. En server som startar om tre månader får samma version som de andra. WordPress får inte heller uppdatera sig självt. Det skulle bara uppdatera den server som råkar köra uppdateringen. Då skulle servrarna bli olika. En ny version av WordPress rullas i stället ut som allt annat, en server i taget.
+WordPress version är låst med parametern `WordPressVersion`. En server som startar om tre månader får samma version som de andra. WordPress får inte heller uppdatera sig självt. Det skulle bara uppdatera den server som råkar köra uppdateringen. Då skulle servrarna bli olika. En ny version av WordPress rullas i stället ut som allt annat, en server i taget. En server är alltså färdig när den har startat. Den ändrar inte sig själv efteråt, utan byts ut mot en ny.
 
 User data-skriptet bygger varje server på samma sätt. Det installerar Apache och PHP och startar CloudWatch-agenten först, så att jag får data även om något senare steg går fel. Sedan hämtar det databasens användare och lösenord ur Secrets Manager, skriver `wp-config.php` och monterar EFS. Lösenordet hålls utanför loggen med `set +x`.
 
@@ -247,7 +247,7 @@ Nätverket har fem lager. Om ett lager blir fel stoppar nästa.
 4. RDS är inte publik och S3 blockerar all publik åtkomst.
 5. Kryptering. Databasen kräver TLS. RDS, EFS, S3 och servrarnas diskar är krypterade.
 
-Webbservrarna står i publika subnät utan NAT Gateway. En NAT Gateway hade kostat 35 till 40 USD per zon och månad, alltså 70 till 80 för två zoner. Det ryms inte i 120 USD tillsammans med en Multi-AZ-databas. Servrarna har en publik adress för att kunna hämta uppdateringar, men ingen kan nå dem direkt. Det visade jag från min egen dator:
+Webbservrarna står i publika subnät utan NAT Gateway. En NAT Gateway hade kostat 35 till 40 USD per zon och månad, alltså 70 till 80 för två zoner. Det ryms inte i 120 USD tillsammans med en Multi-AZ-databas. Servrarna har en publik adress, eftersom de behöver nå internet när de startar. De installerar paket, hämtar WordPress och pratar med AWS tjänster som Secrets Manager, S3 och CloudWatch. Utan en väg ut kan en ny server inte bygga sig själv. Ingen kan däremot nå servrarna direkt utifrån. Det visade jag från min egen dator:
 
 ```text
 --- 1. Portal through the load balancer ---
