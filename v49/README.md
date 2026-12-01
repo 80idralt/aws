@@ -16,7 +16,7 @@ Jag började med att läsa verksamhetsunderlaget och räkna på siffrorna. Utifr
 
 Portalen körs på 2 till 6 servrar i två zoner bakom en lastbalanserare. Databasen är en Multi-AZ-databas i RDS och de uppladdade filerna ligger på EFS. Backup av både databasen och filerna läggs i S3 varje natt och sparas i 30 dagar. Fyra IAM-roller styr vem som får göra vad. IT-drift och konsulten kliver in i sina roller med MFA. Servrarna och en Lambda har egna roller utan nycklar. Sex larm skickar mejl till driften.
 
-Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Databasen bytte zon på 28 sekunder. Under last växte gruppen från 2 till 6 servrar och krympte igen. En ny version rullades ut utan avbrott. Hela miljön revs och byggdes upp från noll på 25 minuter.
+Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Databasen bytte zon på 28 sekunder. Under last växte gruppen från 2 till 6 servrar och krympte igen. En ny version rullades ut utan avbrott. Ett raderat inlägg och en raderad fil kom tillbaka från backupen. Hela miljön revs och byggdes upp från noll på 25 minuter.
 
 Allt ligger i regionen eu-north-1 i Stockholm. Driften beräknas kosta 107.65 USD i månaden. Alla resurser heter `nordvik-` följt av syftet, till exempel `nordvik-vpc`, `nordvik-web`, `nordvik-db` och `nordvik-alb`. Backup-bucketen heter `nordvik-backup-80idralt-01`, eftersom S3-namn måste vara unika i hela AWS.
 
@@ -354,9 +354,12 @@ PS> aws s3api get-bucket-lifecycle-configuration --bucket nordvik-backup-80idral
 ]
 ```
 
-Backupen gick att se i S3. Så här återställs den om databasen eller filerna skulle förstöras. Kommandona körs på en av webbservrarna, som redan har rätt att läsa backupen. Jag har inte kört en hel återställning i tentan, men kommandona är samma som backupskriptet använder åt andra hållet.
+Backupen gick att se i S3. Så här återställs den om databasen eller filerna skulle förstöras. Kommandona körs på en av webbservrarna, som redan har rätt att läsa backupen. De gör samma sak som backupskriptet fast åt andra hållet.
 
 ```bash
+# The day to go back to
+DAY=2026-12-01
+
 # Database: fetch the dump and load it into RDS over TLS.
 # The server role may read the secret, the address is taken from wp-config.php.
 export AWS_DEFAULT_REGION=eu-north-1
@@ -365,7 +368,7 @@ SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id nordvik-db-secret 
 DB_USER=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
 export MYSQL_PWD=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
 DB_HOST=$(sudo grep DB_HOST /var/www/html/wp-config.php | cut -d"'" -f4)
-aws s3 cp s3://nordvik-backup-80idralt-01/db/2026-11-30.sql.gz - | gunzip \
+aws s3 cp s3://nordvik-backup-80idralt-01/db/$DAY.sql.gz - | gunzip \
   | mysql --ssl -h "$DB_HOST" -u "$DB_USER" wordpress
 
 # Files: copy the uploaded files back to EFS
@@ -373,6 +376,37 @@ sudo aws s3 sync s3://nordvik-backup-80idralt-01/files/uploads \
   /var/www/html/wp-content/uploads --region eu-north-1
 sudo chown -R apache:apache /var/www/html/wp-content/uploads
 ```
+
+Jag provade återställningen som en brandövning. Först skapade jag ett inlägg och en fil i uploads, med svenska tecken i båda. Sedan körde jag backupskriptet för hand. Därefter raderade jag inlägget och filen och återställde med exakt kommandona ovan:
+
+```text
+--- 1. Something to lose ---
+| 5  | Vattnet stängs av fredag 5/12 |
+| 1  | Hello world!                  |
+Hyresavi december, förfallodag 30/12
+
+--- 2. Backup by hand ---
+$ sudo /usr/local/bin/nordvik-backup.sh
+2026-12-01 backup done
+2026-12-01 13:50:51   20.2 KiB db/2026-12-01.sql.gz
+2026-12-01 13:50:51   38 Bytes files/uploads/2026/12/hyresavi-december.txt
+
+--- 3. The disaster ---
+$ sudo wp post delete $POST_ID --force --path=/var/www/html --allow-root
+Success: Deleted post 5.
+$ sudo rm /var/www/html/wp-content/uploads/2026/12/hyresavi-december.txt
+| 1  | Hello world! |
+File: HTTP 404
+
+--- 4. After the restore ---
+| 5  | Vattnet stängs av fredag 5/12 |
+| 1  | Hello world!                  |
+Hyresavi december, förfallodag 30/12
+```
+
+Inlägget kom tillbaka med samma nummer, alltså är det samma rad från dumpen och inte ett nytt inlägg. De svenska tecknen överlevde både dumpen och återläsningen. Det är viktigt för en svensk hyresvärd. En sak att veta är att en återställd dump skriver över allt som har ändrats i databasen sedan backupen togs.
+
+![Portalen efter återställningen](images/portal-efter-aterstallning.png)
 
 Om en fil har skrivits över finns den gamla versionen kvar i 30 dagar. Den hittas med `aws s3api list-object-versions`.
 
@@ -510,7 +544,7 @@ Efter lasten. Alla sex larm är gröna och hela förloppet syns, CPU upp och ner
 
 En ny version rullas ut med samma skript, till exempel `.\deploy.ps1 -AlarmEmail $epost -AppVersion 2`. En ny WordPress-version rullas ut på samma sätt när `WordPressVersion` ändras i `webb.yaml`. Om utrullningen sker vid månadsskiftet behåller gruppen sina 4 servrar som schemat har satt. Servrarna byts en i taget och nästa byts först när den nya har signalerat att WordPress svarar. Kommer ingen signal rullar CloudFormation tillbaka allt.
 
-Jag körde testet i två PowerShell-fönster samtidigt. I det första körde jag `deploy.ps1` med `-AppVersion 2`. I det andra frågade en slinga portalen efter `version.txt` varannan sekund i 20 minuter. Den skrev en rad varje gång en ny server eller version svarade, och en rad för varje fel:
+Jag körde testet i två PowerShell-fönster samtidigt. I det första körde jag `deploy.ps1` med `-AppVersion 2`. I det andra frågade en slinga portalen efter `version.txt` varannan sekund i 20 minuter. Den skrev en rad varje gång en ny server eller version svarade. Den skrev också en rad för varje fel:
 
 ```powershell
 $url = aws cloudformation describe-stacks --stack-name nordvik-webb `
@@ -751,7 +785,6 @@ Gratisnivån är inte medräknad. De första 100 GB trafik ut och Lambda-körnin
 - Databasen, EFS och backup-bucketen tas bort när stacken rivs, eftersom jag rev miljön varje dag. I drift ska databasen ha `DeletionPolicy: Snapshot` och bucketen `Retain`, så att data överlever en rivning.
 - Lasttestet gjordes med full CPU på servrarna och inte med riktiga besökare.
 - En zon går inte att stänga av hos AWS. Zonbortfallet visade jag med en tvingad failover av databasen och med att en server i en zon ersattes.
-- Återställningen från backupen är beskriven men inte körd i tentan.
 - Backupen tar med de uppladdade filerna, som är det uppgiften kallar filer. Teman och tillägg på EFS följer inte med. De kommer från WordPress eget paket och installeras om.
 - CloudTrail används med sin standardhistorik på 90 dagar. Jag har inte byggt en egen trail som sparar loggarna längre.
 - Databasens version är inte låst. En ny miljö får den MariaDB-version som AWS har som standard just då. I drift bör `EngineVersion` sättas.
@@ -869,4 +902,5 @@ aws ssm get-parameter --name "/ec2/keypair/$kid" --with-decryption --query Param
 | [images/arkitektur.svg](images/arkitektur.svg) | Arkitekturskissen |
 | [images/dashboard-under-lasttest.png](images/dashboard-under-lasttest.png) | Dashboarden när CPU-larmet gick |
 | [images/dashboard-efter-lasttest.png](images/dashboard-efter-lasttest.png) | Dashboarden efter lasttestet |
+| [images/portal-efter-aterstallning.png](images/portal-efter-aterstallning.png) | Portalen efter återställningen från backupen |
 | [kostnadskalkyl.pdf](kostnadskalkyl.pdf) | Kostnadskalkylen från AWS Pricing Calculator |
