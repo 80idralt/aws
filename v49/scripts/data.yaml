@@ -165,7 +165,7 @@ Resources:
             Prefix: db/
             ExpirationInDays: 30
             NoncurrentVersionExpiration:
-              NoncurrentDays: 1
+              NoncurrentDays: 30
           - Id: old-versions-30-days
             Status: Enabled
             NoncurrentVersionExpiration:
