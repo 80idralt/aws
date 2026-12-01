@@ -88,7 +88,7 @@ Security groups är brandväggar runt varje resurs. De kommer ihåg samtal, så 
 
 ### Storage
 
-RDS är en hanterad databas. AWS sköter servern under den, patchar och tar backup. Med Multi-AZ finns en kopia i den andra zonen som tar över av sig själv. EFS är en nätverksdisk som alla servrar delar. Där ligger WordPress uppladdade filer, så att alla servrar ser samma bilder och en ny server ser allt direkt. S3 är objektlagring. Där ligger backupen. EBS är servrarnas egen disk på 8 GB, där bara operativsystem och WordPress kärna ligger. Inget på den behöver sparas.
+RDS är en hanterad databas. AWS sköter servern under den, patchar och tar backup. Med Multi-AZ finns en kopia i den andra zonen som tar över av sig själv. EFS är en nätverksdisk som alla servrar delar. Där ligger WordPress uppladdade filer, så att alla servrar ser samma bilder och en ny server ser allt direkt. S3 är objektlagring. Där ligger backupen. EBS är servrarnas egen krypterade disk på 8 GB, där bara operativsystem och WordPress kärna ligger. Inget på den behöver sparas.
 
 ## Del A: VM, containers och serverless
 
@@ -112,7 +112,9 @@ Larmen gör att någon får veta innan hyresgästerna ringer. Gränserna kommer 
 
 ## Delmoment 1: Compute
 
-Värdmiljön är en launch template (`nordvik-web-lt`) och en Auto Scaling-grupp (`nordvik-web-asg`). Den senaste Amazon Linux 2023 slås upp när stacken byggs, så ingen gammal avbild används. Servrarna kräver IMDSv2, vilket skyddar rollens nycklar på servern.
+Värdmiljön är en launch template (`nordvik-web-lt`) och en Auto Scaling-grupp (`nordvik-web-asg`). Den senaste Amazon Linux 2023 slås upp när stacken byggs, så ingen gammal avbild används. Servrarna kräver IMDSv2, vilket skyddar rollens nycklar på servern. Serverns disk är krypterad, eftersom `wp-config.php` med databasens lösenord ligger där.
+
+WordPress version är låst med parametern `WordPressVersion`. En server som startar om tre månader får samma version som de andra. WordPress får inte heller uppdatera sig självt. Det skulle bara uppdatera den server som råkar köra uppdateringen. Då skulle servrarna bli olika. En ny version av WordPress rullas i stället ut som allt annat, en server i taget.
 
 User data-skriptet bygger varje server på samma sätt. Det installerar Apache och PHP och startar CloudWatch-agenten först, så att jag får data även om något senare steg går fel. Sedan hämtar det databasens användare och lösenord ur Secrets Manager, skriver `wp-config.php` och monterar EFS. Lösenordet hålls utanför loggen med `set +x`.
 
@@ -243,7 +245,7 @@ Nätverket har fem lager. Om ett lager blir fel stoppar nästa.
 2. NACL. Det publika subnätet släpper in 80 och 443 från alla, SSH bara från AdminCidr och svarstrafik. Det privata subnätet släpper bara in 3306 och 2049 från de publika subnäten.
 3. Security groups i kedja. Internet når `alb-sg`. `web-sg` släpper bara in port 80 från `alb-sg`. `db-sg` och `efs-sg` släpper bara in `web-sg`.
 4. RDS är inte publik och S3 blockerar all publik åtkomst.
-5. Kryptering. Databasen kräver TLS och RDS, EFS och S3 är krypterade på disk.
+5. Kryptering. Databasen kräver TLS. RDS, EFS, S3 och servrarnas diskar är krypterade.
 
 Webbservrarna står i publika subnät utan NAT Gateway. En NAT Gateway hade kostat 35 till 40 USD per zon och månad, alltså 70 till 80 för två zoner. Det ryms inte i 120 USD tillsammans med en Multi-AZ-databas. Servrarna har en publik adress för att kunna hämta uppdateringar, men ingen kan nå dem direkt. Det visade jag från min egen dator:
 
@@ -331,7 +333,7 @@ Skarmbild-2026-11-30-111257-1024x749.png
 
 Varje natt klockan 02.30 UTC, alltså 03.30 svensk vintertid, kör alla servrar backupskriptet. Bara den server som först tar dagens lås på EFS gör jobbet. Den dumpar databasen över en krypterad anslutning och lägger den i S3 med datum i namnet. Sedan synkar den de uppladdade filerna. Bara nya och ändrade filer skickas, så efter första natten är det några MB i stället för 20 GB. Till sist skickar den mätvärdet BackupOK till CloudWatch.
 
-Bucketen har versioning. Om en fil skrivs över finns den gamla versionen kvar. Servern får inte radera, så inte ens en hackad server kan förstöra backupen. Livscykelregler tar bort databasdumpar och gamla versioner efter 30 dagar.
+Bucketen har versioning. Om en fil skrivs över finns den gamla versionen kvar. Servern får inte radera, så inte ens en hackad server kan förstöra backupen. Livscykelregler sköter de 30 dagarna. En databasdump göms efter 30 dagar och finns sedan kvar som gammal version i 30 dagar till innan den tas bort. Det gäller också en fil som skrivits över.
 
 ```text
 --- Backup on i-02af2885cbde99f4a ---
@@ -387,9 +389,9 @@ Hela lösningen är CloudFormation i sex filer. Delar som lever olika länge lig
 | nordvik-overvakning | overvakning.yaml | Larm, mejl, dashboard, sajtkoll |
 | nordvik-budget | budget.yaml | Budget 120 USD (i us-east-1) |
 
-Stackarna hämtar det de behöver från varandra med exporter. Inget id skrivs för hand. Parametrar gör att samma kod fungerar under arbetet och i drift: `AdminCidr`, `AlarmEmail`, `DbBackupDays`, `AppVersion` och `BudgetLimit`.
+Stackarna hämtar det de behöver från varandra med exporter. Inget id skrivs för hand. Parametrar gör att samma kod fungerar under arbetet och i drift: `AdminCidr`, `AlarmEmail`, `DbBackupDays`, `AppVersion`, `WordPressVersion` och `BudgetLimit`.
 
-`deploy.ps1` bygger allt i rätt ordning och stoppar om en stack misslyckas. `destroy.ps1` river i omvänd ordning och tömmer backup-bucketen först, eftersom en bucket med versioning måste vara tom. Jag rev hela miljön och byggde den från noll:
+`deploy.ps1` bygger allt i rätt ordning och stoppar om en stack misslyckas. En inställning som inte anges behåller det värde stacken redan har. En vanlig körning kan alltså inte råka ta tillbaka version 1, sätta backupen till 1 dag eller byta kontorsnätet mot den egna IP-adressen. `destroy.ps1` river i omvänd ordning och tömmer backup-bucketen först, eftersom en bucket med versioning måste vara tom. Jag rev hela miljön och byggde den från noll:
 
 ```text
 PS> .\destroy.ps1
@@ -506,7 +508,7 @@ Efter lasten. Alla sex larm är gröna och hela förloppet syns, CPU upp och ner
 
 ### Ny version utan avbrott
 
-En ny version rullas ut med samma skript, till exempel `.\deploy.ps1 -AlarmEmail $epost -AppVersion 2`. Servrarna byts en i taget och nästa byts först när den nya har signalerat att WordPress svarar. Kommer ingen signal rullar CloudFormation tillbaka allt. Jag frågade `version.txt` varannan sekund under bytet:
+En ny version rullas ut med samma skript, till exempel `.\deploy.ps1 -AlarmEmail $epost -AppVersion 2`. En ny WordPress-version rullas ut på samma sätt när `WordPressVersion` ändras i `webb.yaml`. Om utrullningen sker vid månadsskiftet behåller gruppen sina 4 servrar som schemat har satt. Servrarna byts en i taget och nästa byts först när den nya har signalerat att WordPress svarar. Kommer ingen signal rullar CloudFormation tillbaka allt. Jag frågade `version.txt` varannan sekund under bytet:
 
 ```text
 13:07:28 new: v1 i-018b14c19cd0b54c7 eu-north-1a
@@ -646,7 +648,7 @@ Defense in depth betyder att ett enda misstag inte räcker för att något ska g
 | Nätverk | Route tables, NACL, security groups i kedja | Att någon når servrar eller databas direkt från internet |
 | Admin-åtkomst | SSH bara från AdminCidr i både NACL och security group, nyckel i Parameter Store | Inloggningsförsök från resten av internet |
 | Identitet | Användare utan egna rättigheter, roller med MFA, en timme i taget, Sverige-lås | Ett stulet lösenord, en admin som har rättigheter i onödan |
-| Servrar | Roll i stället för nycklar, IMDSv2, inga lösenord i koden | Att nycklar eller lösenord läcker från en server |
+| Servrar | Roll i stället för nycklar, IMDSv2, inga lösenord i koden, krypterad disk, låst WordPress-version | Att nycklar eller lösenord läcker från en server, att servrarna glider isär |
 | Databas | Privat subnät, ej publik, bara `web-sg`, TLS, krypterad disk, Multi-AZ | Avlyssning, åtkomst utifrån, att en zon faller |
 | Backup | Versioning, ingen rätt att radera, bara HTTPS, blockerad publik åtkomst, 30 dagar | Att en hackad server eller ett misstag förstör backupen |
 | Drift | Larm, central loggning, budget | Att ett fel eller en kostnad går obemärkt förbi |
@@ -728,6 +730,8 @@ Gratisnivån är inte medräknad. De första 100 GB trafik ut och Lambda-körnin
 - Återställningen från backupen är beskriven men inte körd i tentan.
 - Backupen tar med de uppladdade filerna, som är det uppgiften kallar filer. Teman och tillägg på EFS följer inte med. De kommer från WordPress eget paket och installeras om.
 - CloudTrail används med sin standardhistorik på 90 dagar. Jag har inte byggt en egen trail som sparar loggarna längre.
+- Databasens version är inte låst. En ny miljö får den MariaDB-version som AWS har som standard just då. I drift bör `EngineVersion` sättas.
+- EFS kräver inte krypterad anslutning. Servrarna monterar alltid krypterat, men en regel på själva disken som nekar okrypterade anslutningar vore ett lager till.
 
 ## Fel jag hittade och rättade
 
@@ -744,6 +748,37 @@ Backupens logg i CloudWatch blev full av förloppsrader från `aws s3`. Jag lade
 
 När jag gick igenom koden igen hittade jag ett fel i livscykelreglerna. För mappen `db/` gällde båda reglerna. Då vinner den kortaste tiden. Gamla versioner av databasdumparna sparades bara en dag i stället för 30. Normalt märks det inte, eftersom varje dump har dagens datum i namnet och aldrig skrivs över. Men om någon skrev över dumparna skulle originalen försvinna efter en dag. Jag ändrade `NoncurrentDays` till 30 i `data.yaml` och körde `deploy.ps1` igen. Bara data-stacken ändrades.
 
+Sist läste jag all kod en gång till och frågade "vad händer om ...?" i stället för "fungerar det?". Då hittade jag fyra fel som inget test hade visat:
+
+- Serverns disk var inte krypterad. Kontot krypterar inte nya diskar av sig självt. Där ligger databasens lösenord i `wp-config.php`. Launch template kräver nu krypterad disk.
+- Servrarna kunde få olika WordPress-versioner. Varje ny server hämtade den senaste versionen. WordPress uppdaterade dessutom sig självt på bara en server. Nu är versionen låst och självuppdateringen avstängd.
+- `deploy.ps1` skickade alltid alla inställningar. En vanlig körning utan `-AppVersion 2` hade rullat tillbaka servrarna till version 1. Samma sak gällde backupdagarna och kontorsnätet. Nu skickas bara det som anges.
+- En utrullning vid månadsskiftet hade satt Min tillbaka till 2 mitt i toppen. `IgnoreUnmodifiedGroupSizeProperties` behåller nu storleken från schemat.
+
+Jag byggde miljön från noll med rättningarna och testade alla fyra. Månadsskiftet skapade jag genom att sätta Min till 4 för hand före utrullningen:
+
+```text
+--- Disks and WordPress version ---
+|  i-01b810bedde9837f0 |  8 |  gp3 |  True  |
+|  i-0f9765830d737de99 |  8 |  gp3 |  True  |
+ver=7.1.5
+
+--- Normal run after version 2, no settings given ---
+PS> .\deploy.ps1 -AlarmEmail $epost
+Admin access (SSH): keeps the address the network already has
+No changes to deploy. Stack nordvik-webb is up to date
+v2 i-04afeaf368b172893 eu-north-1b
+v2 i-097ec6f4c2978e18b eu-north-1a
+
+--- Min 4 by hand, then version 3 rolled out ---
+PS> aws autoscaling update-auto-scaling-group --auto-scaling-group-name nordvik-web-asg --min-size 4
+PS> .\deploy.ps1 -AlarmEmail $epost -AppVersion 3
+|    Desired   |   Min    |
+|  4           |  4       |
+```
+
+Alla sex stackar svarade "No changes" i den vanliga körningen och version 2 stod kvar. Efter version 3 var Min fortfarande 4.
+
 ## Så återskapar du miljön
 
 Du behöver AWS CLI version 2, PowerShell 7 och ett konto med rätt att skapa allt i stackarna, till exempel IT-drifts roll. Logga in med `aws login` och använd regionen eu-north-1. Om PowerShell vägrar köra skript, kör först `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
@@ -755,7 +790,7 @@ Du behöver AWS CLI version 2, PowerShell 7 och ett konto med rätt att skapa al
    cd aws\v49\scripts
    ```
 
-2. Bygg allt. Skriptet frågar inte efter något mer än e-posten. Utan `-AdminCidr` används din egen IP.
+2. Bygg allt. Skriptet frågar inte efter något mer än e-posten. Första gången används din egen IP om `-AdminCidr` inte anges. Senare körningar behåller den adress som redan gäller.
 
    ```powershell
    $epost = Read-Host "E-post for larm"

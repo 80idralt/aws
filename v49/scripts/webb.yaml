@@ -22,6 +22,11 @@ Parameters:
   AppVersion:
     Type: String
     Default: "1"
+  # All servers get exactly this WordPress version, also a server that starts
+  # months later. A new number here is rolled out one server at a time.
+  WordPressVersion:
+    Type: String
+    Default: "7.1.5"
 
 Resources:
 
@@ -187,6 +192,15 @@ Resources:
         # IMDSv2 only, protects the role keys on the server
         MetadataOptions:
           HttpTokens: required
+        # Encrypted disk. wp-config.php with the database password lives here,
+        # and the account does not encrypt new disks by default.
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 8
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
         TagSpecifications:
           - ResourceType: instance
             Tags:
@@ -210,11 +224,11 @@ Resources:
               /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
                 -a fetch-config -m ec2 -s -c ssm:${AgentConfig}
 
-              # WordPress core on the local disk. wp-content is put aside,
-              # it will live on EFS.
+              # WordPress core on the local disk, the version from the parameter.
+              # wp-content is put aside, it will live on EFS.
               cd /tmp
-              curl -sSLo latest.tar.gz https://wordpress.org/latest.tar.gz
-              tar -xzf latest.tar.gz
+              curl -sSLo wordpress.tar.gz https://wordpress.org/wordpress-${WordPressVersion}.tar.gz
+              tar -xzf wordpress.tar.gz
               mv /tmp/wordpress/wp-content /tmp/wp-content-start
               cp -r /tmp/wordpress/. /var/www/html/
 
@@ -244,6 +258,10 @@ Resources:
               sed -i "/DB_COLLATE/a define( 'MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL );" wp-config.php
               sed -i "/DB_COLLATE/a define( 'WP_HOME', 'http://${LoadBalancer.DNSName}' );" wp-config.php
               sed -i "/DB_COLLATE/a define( 'WP_SITEURL', 'http://${LoadBalancer.DNSName}' );" wp-config.php
+              # WordPress must not update itself. It would only update the server
+              # that happens to run the update, and the servers would differ.
+              # Updates are rolled out with WordPressVersion instead.
+              sed -i "/DB_COLLATE/a define( 'AUTOMATIC_UPDATER_DISABLED', true );" wp-config.php
 
               # Apache owns the local files. Done before EFS is mounted,
               # so we never walk through all uploaded files.
@@ -385,6 +403,10 @@ Resources:
     # At least one server always serves visitors, and the next server is
     # not touched until the new one has signalled that WordPress answers.
     UpdatePolicy:
+      # A rollout between the 25th and the 2nd must not set Min back to 2.
+      # The size from the schedule is kept when the code does not change it.
+      AutoScalingScheduledAction:
+        IgnoreUnmodifiedGroupSizeProperties: true
       AutoScalingRollingUpdate:
         MinInstancesInService: 1
         MaxBatchSize: 1
