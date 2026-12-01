@@ -4,7 +4,7 @@
 
 **Kurs:** AWS, MOV25
 
-**Datum:** 2026-11-30
+**Datum:** 2026-12-01
 
 **Repo:** https://github.com/80idralt/aws/tree/master/v49
 
@@ -79,6 +79,8 @@ Auto Scaling startar servrar efter ritningen och håller antalet mellan min och 
 Lambda kör kod utan server. Jag använder den för en sajtkoll som öppnar portalen var 5:e minut.
 
 ### Network
+
+En region är ett område med flera datacenter, här Stockholm (eu-north-1). Varje Availability Zone är ett eller flera egna datacenter med egen el och eget nät. Därför sprider jag allt viktigt över två zoner. Om den ena faller finns den andra kvar.
 
 VPC är Nordviks eget nät i AWS. Det är uppdelat i fyra subnät, ett publikt och ett privat i varje zon. Ett subnät blir publikt genom sin route table, som skickar trafik ut genom en Internet Gateway. De privata subnäten har bara en lokal route och når aldrig internet.
 
@@ -291,7 +293,11 @@ MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:pass
 ```
 
 ```text
-PS> aws rds describe-db-instances --db-instance-identifier nordvik-db --query "DBInstances[0].{...}" --output table
+PS> aws rds describe-db-instances --db-instance-identifier nordvik-db `
+      --query "DBInstances[0].{Status:DBInstanceStatus,Engine:Engine,Version:EngineVersion,
+      Class:DBInstanceClass,MultiAZ:MultiAZ,Zone:AvailabilityZone,StandbyZone:SecondaryAvailabilityZone,
+      Public:PubliclyAccessible,Encrypted:StorageEncrypted,BackupDays:BackupRetentionPeriod}" `
+      --output table
 |  BackupDays  |  1            |
 |  Class       |  db.t3.micro  |
 |  Encrypted   |  True         |
@@ -323,7 +329,7 @@ Skarmbild-2026-11-30-111257-1024x749.png
 
 ### Backup
 
-Varje natt klockan 03.30 kör alla servrar backupskriptet. Bara den server som först tar dagens lås på EFS gör jobbet. Den dumpar databasen över en krypterad anslutning och lägger den i S3 med datum i namnet. Sedan synkar den de uppladdade filerna. Bara nya och ändrade filer skickas, så efter första natten är det några MB i stället för 20 GB. Till sist skickar den mätvärdet BackupOK till CloudWatch.
+Varje natt klockan 02.30 UTC, alltså 03.30 svensk vintertid, kör alla servrar backupskriptet. Bara den server som först tar dagens lås på EFS gör jobbet. Den dumpar databasen över en krypterad anslutning och lägger den i S3 med datum i namnet. Sedan synkar den de uppladdade filerna. Bara nya och ändrade filer skickas, så efter första natten är det några MB i stället för 20 GB. Till sist skickar den mätvärdet BackupOK till CloudWatch.
 
 Bucketen har versioning. Om en fil skrivs över finns den gamla versionen kvar. Servern får inte radera, så inte ens en hackad server kan förstöra backupen. Livscykelregler tar bort databasdumpar och gamla versioner efter 30 dagar.
 
@@ -411,6 +417,8 @@ Koden är versionshanterad i det här repot. Varje stack har en egen commit, så
 
 ```text
 PS> git log --oneline -- v49
+4f39158 v49: gamla versioner av databasdumpar sparas 30 dagar
+ce78bc3 v49: README kompletterad efter genomgång mot uppgiften
 d608209 v49: dokumentation av Nordviks portal
 0530138 v49: arkitekturskiss, dashboard och kostnadskalkyl
 d38936d v49: skript som bygger och river hela miljön
@@ -431,6 +439,8 @@ PS> aws autoscaling describe-scheduled-actions --auto-scaling-group-name nordvik
 |  2  |  Europe/Stockholm  |  0 0 3 * *   |
 |  4  |  Europe/Stockholm  |  0 6 25 * *  |
 ```
+
+Tiderna i testerna nedan kommer från två håll. Mina egna rader är i svensk tid. Händelser från AWS, som Auto Scaling, RDS och CloudFormation, är i UTC och ligger en timme efter.
 
 ### En server faller
 
@@ -484,7 +494,7 @@ Jag lät båda servrarna jobba med full CPU i 15 minuter, som en topp. Auto Scal
 11:16:23  Terminating ... changing the desired capacity from 5 to 4.
 ```
 
-Gruppen nådde taket 6, precis det jag räknat fram för 120 besökare. CPU-larmet gick 11:51 och blev OK igen 11:57 när lasten var fördelad. Efter lasten togs servrarna bort en i taget. Portalen svarade hela tiden.
+Gruppen nådde taket 6, precis det jag räknat fram för 120 besökare. CPU-larmet gick 11:51 svensk tid och blev OK igen 11:57 när lasten var fördelad. Efter lasten togs servrarna bort en i taget. Portalen svarade hela tiden.
 
 Under lasten. CPU har passerat 70 procent, CPU-larmet är rött och gruppen har gått från 2 till 4 servrar:
 
@@ -582,7 +592,23 @@ and run the backup by hand.
 
 Larmet gick innan den första backupen var körd. Efter backupen kom ett OK-mejl. Backupens logg låg samtidigt i CloudWatch, även för servern som avstod för att en annan redan körde.
 
-Budgeten `nordvik-budget` på 120 USD mejlar vid 80 och 100 procent av den verkliga kostnaden och när AWS räknar med att månaden går över 100 procent.
+Budgeten `nordvik-budget` på 120 USD mejlar vid 80 och 100 procent av den verkliga kostnaden. Den mejlar också när AWS räknar med att månaden går över 100 procent. Den varningen är viktigast, eftersom den kommer innan pengarna är slut.
+
+```text
+PS> $acc = aws sts get-caller-identity --query Account --output text
+PS> aws budgets describe-notifications-for-budget --account-id $acc --budget-name nordvik-budget `
+      --region us-east-1 --query "Notifications[].[NotificationType,Threshold]" --output table
+|  ACTUAL         |  100.0     |
+|  ACTUAL         |  80.0      |
+|  FORECASTED     |  100.0     |
+
+PS> aws budgets describe-budget --account-id $acc --budget-name nordvik-budget --region us-east-1 `
+      --query "Budget.{Limit:BudgetLimit.Amount,Spent:CalculatedSpend.ActualSpend.Amount,Forecast:CalculatedSpend.ForecastedSpend.Amount}" `
+      --output json
+{ "Limit": "120.0", "Spent": "0.0", "Forecast": "4.882" }
+```
+
+Utskriften är från den 1 december. AWS hade inte räknat in dagens timmar än. Prognosen är låg eftersom miljön mest har varit riven. Står miljön uppe hela månaden närmar den sig kalkylens 107.65.
 
 ## Delmoment 8: Cloud native
 
@@ -700,6 +726,7 @@ Gratisnivån är inte medräknad. De första 100 GB trafik ut och Lambda-körnin
 - Lasttestet gjordes med full CPU på servrarna och inte med riktiga besökare.
 - En zon går inte att stänga av hos AWS. Zonbortfallet visade jag med en tvingad failover av databasen och med att en server i en zon ersattes.
 - Återställningen från backupen är beskriven men inte körd i tentan.
+- Backupen tar med de uppladdade filerna, som är det uppgiften kallar filer. Teman och tillägg på EFS följer inte med. De kommer från WordPress eget paket och installeras om.
 - CloudTrail används med sin standardhistorik på 90 dagar. Jag har inte byggt en egen trail som sparar loggarna längre.
 
 ## Fel jag hittade och rättade
@@ -714,6 +741,8 @@ drwxr-xr-x. 2 apache apache 6144 Nov 30 09:48 /var/www/html/wp-content/uploads/2
 Vid granskningen av skriptet hittade jag att den andra servern kunde avbrytas av `set -e` medan den väntade på att den första installerade WordPress. Frågan ligger nu i en `if`, där ett nej inte stoppar skriptet. Jag lade också till att loggrupperna skapas innan gruppen, annars kan agenten hinna skapa en grupp först och stacken krascha.
 
 Backupens logg i CloudWatch blev full av förloppsrader från `aws s3`. Jag lade till `--no-progress`.
+
+När jag gick igenom koden igen hittade jag ett fel i livscykelreglerna. För mappen `db/` gällde båda reglerna. Då vinner den kortaste tiden. Gamla versioner av databasdumparna sparades bara en dag i stället för 30. Normalt märks det inte, eftersom varje dump har dagens datum i namnet och aldrig skrivs över. Men om någon skrev över dumparna skulle originalen försvinna efter en dag. Jag ändrade `NoncurrentDays` till 30 i `data.yaml` och körde `deploy.ps1` igen. Bara data-stacken ändrades.
 
 ## Så återskapar du miljön
 
