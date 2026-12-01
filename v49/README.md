@@ -508,7 +508,31 @@ Efter lasten. Alla sex larm är gröna och hela förloppet syns, CPU upp och ner
 
 ### Ny version utan avbrott
 
-En ny version rullas ut med samma skript, till exempel `.\deploy.ps1 -AlarmEmail $epost -AppVersion 2`. En ny WordPress-version rullas ut på samma sätt när `WordPressVersion` ändras i `webb.yaml`. Om utrullningen sker vid månadsskiftet behåller gruppen sina 4 servrar som schemat har satt. Servrarna byts en i taget och nästa byts först när den nya har signalerat att WordPress svarar. Kommer ingen signal rullar CloudFormation tillbaka allt. Jag frågade `version.txt` varannan sekund under bytet:
+En ny version rullas ut med samma skript, till exempel `.\deploy.ps1 -AlarmEmail $epost -AppVersion 2`. En ny WordPress-version rullas ut på samma sätt när `WordPressVersion` ändras i `webb.yaml`. Om utrullningen sker vid månadsskiftet behåller gruppen sina 4 servrar som schemat har satt. Servrarna byts en i taget och nästa byts först när den nya har signalerat att WordPress svarar. Kommer ingen signal rullar CloudFormation tillbaka allt.
+
+Jag körde testet i två PowerShell-fönster samtidigt. I det första körde jag `deploy.ps1` med `-AppVersion 2`. I det andra frågade en slinga portalen efter `version.txt` varannan sekund i 20 minuter. Den skrev en rad varje gång en ny server eller version svarade, och en rad för varje fel:
+
+```powershell
+$url = aws cloudformation describe-stacks --stack-name nordvik-webb `
+    --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text
+$seen = @{}; $ok = 0; $fel = 0; $stop = (Get-Date).AddMinutes(20)
+while ((Get-Date) -lt $stop) {
+  $answer = curl.exe -s --max-time 5 "$url/version.txt"
+  if ($LASTEXITCODE -ne 0 -or -not $answer) {
+    $fel++; "$(Get-Date -Format HH:mm:ss) ERROR"
+  } else {
+    $ok++
+    if (-not $seen.ContainsKey($answer)) {
+      $seen[$answer] = $true
+      "$(Get-Date -Format HH:mm:ss) new: $answer"
+    }
+  }
+  Start-Sleep 2
+}
+"Result: $ok OK, $fel errors"
+```
+
+Det här skrev slingan under bytet:
 
 ```text
 13:07:28 new: v1 i-018b14c19cd0b54c7 eu-north-1a
