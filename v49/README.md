@@ -4,7 +4,7 @@
 
 **Kurs:** AWS, MOV25
 
-**Datum:** 2026-12-01
+**Datum:** 2026-12-02
 
 **Repo:** https://github.com/80idralt/aws/tree/master/v49
 
@@ -72,7 +72,7 @@ Datan är liten men växer. Databasen är 2 GB och växer med 100 MB i månaden.
 
 ### Compute
 
-EC2 är virtuella servrar som jag hyr per timme. Portalens webbservrar är EC2 av typen t3.micro med Amazon Linux 2023. En launch template är ritningen för en ny server. Den säger vilken avbild, storlek, security group och roll servern får och vilket skript den kör när den startar (user data). Därför blir varje ny server likadan utan att någon loggar in.
+EC2 är virtuella servrar som jag hyr och betalar för så länge de är igång. Portalens webbservrar är EC2 av typen t3.micro med Amazon Linux 2023. En launch template är ritningen för en ny server. Den säger vilken avbild, storlek, security group och roll servern får och vilket skript den kör när den startar (user data). Därför blir varje ny server likadan utan att någon loggar in.
 
 Auto Scaling startar servrar efter ritningen och håller antalet mellan min och max. Den ersätter en server som slutar svara och lägger till servrar när CPU stiger. Application Load Balancer (ALB) är portalens enda adress mot internet. Den skickar varje besökare till en frisk server och kollar var 15:e sekund att servrarna svarar.
 
@@ -162,7 +162,7 @@ Uppgiften säger att IT-drift administrerar hela miljön och att konsulten bara 
 
 Användarna `nordvik-drift-1`, `-2` och `-3` ligger i gruppen `nordvik-drift`. Gruppen ger inga rättigheter alls utom en: att kliva in i rollen `nordvik-drift-role`. Rollen kräver MFA och gäller högst en timme. Varje gång någon kliver in syns det i CloudTrail. Ett stulet lösenord räcker alltså inte och ingen har adminrätt hela tiden.
 
-Rollen har AdministratorAccess men också en regel som nekar allt utanför eu-north-1. All data ska ligga i Sverige. Nu kan inte ens IT-drift råka skapa något i en annan region. Globala tjänster som IAM och budget är undantagna. Mitt eget byggkonto omfattas inte, eftersom regeln bara gäller rollen.
+Rollen har AdministratorAccess men också en regel som nekar allt utanför eu-north-1. All data ska ligga i Sverige. Nu kan inte ens IT-drift råka skapa något i en annan region. Globala tjänster som IAM och budget är undantagna. Mitt eget byggkonto omfattas inte, eftersom regeln bara gäller rollen. Här är ett utdrag. Hela regeln finns i `iam.yaml`:
 
 ```yaml
 - Effect: Deny
@@ -179,7 +179,7 @@ Rollen har AdministratorAccess men också en regel som nekar allt utanför eu-no
 
 Konsulten fungerar på samma sätt med `nordvik-konsult-role`. Jag valde bort AWS färdiga ReadOnlyAccess. Den låter också läsa filer i S3, alltså backupen med hela databasen. Konsulten ska bara se instanser, larm och loggar. Därför fick rollen AmazonEC2ReadOnlyAccess, CloudWatchReadOnlyAccess och CloudWatchLogsReadOnlyAccess.
 
-Servrarna har `nordvik-web-role`. Den får läsa de två hemligheterna och läsa och skriva i backup-bucketen. Den får aldrig radera. Lambdan har `nordvik-sajtkoll-role`, som bara får skicka mätvärden till sin egen namespace. Inga användare har nycklar eller lösenord i koden. De skapas när en riktig person börjar.
+Servrarna har `nordvik-web-role`. Den får läsa de två hemligheterna och läsa och skriva i backup-bucketen. Den får aldrig radera. Lambdan har `nordvik-sajtkoll-role`, som bara får skicka mätvärden till sitt eget namespace. Inga användare har nycklar eller lösenord i koden. De skapas när en riktig person börjar.
 
 ### Så samverkar rollerna
 
@@ -247,7 +247,7 @@ Nätverket har fem lager. Om ett lager blir fel stoppar nästa.
 4. RDS är inte publik och S3 blockerar all publik åtkomst.
 5. Kryptering. Databasen kräver TLS. RDS, EFS, S3 och servrarnas diskar är krypterade.
 
-Webbservrarna står i publika subnät utan NAT Gateway. En NAT Gateway hade kostat 35 till 40 USD per zon och månad, alltså 70 till 80 för två zoner. Det ryms inte i 120 USD tillsammans med en Multi-AZ-databas. Servrarna har en publik adress, eftersom de behöver nå internet när de startar. De installerar paket, hämtar WordPress och pratar med AWS tjänster som Secrets Manager, S3 och CloudWatch. Utan en väg ut kan en ny server inte bygga sig själv. Ingen kan däremot nå servrarna direkt utifrån. Det visade jag från min egen dator:
+Webbservrarna står i publika subnät utan NAT Gateway. En NAT Gateway hade kostat 35 till 40 USD per zon och månad, alltså 70 till 80 för två zoner. Det ryms inte i 120 USD tillsammans med en Multi-AZ-databas. Servrarna har en publik adress, eftersom de behöver nå internet när de startar. De installerar paket, hämtar WordPress och pratar med AWS-tjänster som Secrets Manager, S3 och CloudWatch. Utan en väg ut kan en ny server inte bygga sig själv. Ingen kan däremot nå servrarna direkt utifrån. Det visade jag från min egen dator:
 
 ```text
 --- 1. Portal through the load balancer ---
@@ -287,7 +287,7 @@ Sedan bytte jag tillbaka till min IP för att kunna fortsätta arbeta.
 
 ## Delmoment 4: Storage och databas
 
-Databasen är RDS MariaDB i Multi-AZ, krypterad och inte publik. Lösenordet skapas av Secrets Manager och läses av databasen direkt ur hemligheten när stacken byggs. Ingen människa ser det och det står aldrig i någon fil.
+Databasen är RDS MariaDB i Multi-AZ, krypterad och inte publik. Lösenordet skapas av Secrets Manager. CloudFormation läser det direkt ur hemligheten när databasen skapas. Ingen människa ser det och det står aldrig i någon fil.
 
 ```yaml
 MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username}}"
@@ -377,7 +377,7 @@ sudo aws s3 sync s3://nordvik-backup-80idralt-01/files/uploads \
 sudo chown -R apache:apache /var/www/html/wp-content/uploads
 ```
 
-Jag provade återställningen som en brandövning. Först skapade jag ett inlägg och en fil i uploads, med svenska tecken i båda. Sedan körde jag backupskriptet för hand. Därefter raderade jag inlägget och filen och återställde med exakt kommandona ovan:
+Jag provade återställningen som en brandövning. Först skapade jag ett inlägg och en fil i uploads, med svenska tecken i båda. Sedan körde jag backupskriptet för hand. Därefter raderade jag inlägget och filen. Till sist återställde jag med exakt de kommandon som står ovan:
 
 ```text
 --- 1. Something to lose ---
@@ -449,12 +449,10 @@ Done. The portal: http://nordvik-alb-1652345484.eu-north-1.elb.amazonaws.com
 
 Från tomt konto till fungerande portal tog det 25 minuter utan ett enda steg i konsolen.
 
-Koden är versionshanterad i det här repot. Varje stack har en egen commit, så att det går att se när en del kom till och vad som ändrades:
+Koden är versionshanterad i det här repot. Jag byggde en stack i taget och gav varje del en egen commit. Rättningarna efter testerna har också egna commits, så att det går att se när något ändrades och varför. Så här började historiken:
 
 ```text
 PS> git log --oneline -- v49
-4f39158 v49: gamla versioner av databasdumpar sparas 30 dagar
-ce78bc3 v49: README kompletterad efter genomgång mot uppgiften
 d608209 v49: dokumentation av Nordviks portal
 0530138 v49: arkitekturskiss, dashboard och kostnadskalkyl
 d38936d v49: skript som bygger och river hela miljön
@@ -517,7 +515,7 @@ After:  available  eu-north-1a  eu-north-1b
 10:32:27  Multi-AZ instance failover completed
 ```
 
-Databasen bytte zon på 28 sekunder och portalen märkte det i fyra sekunder. Servrarna i båda zonerna, EFS och lastbalanseraren finns redan i båda zonerna. Hela kedjan tål alltså att en zon försvinner.
+Databasen bytte zon på 28 sekunder och portalen märkte det i fyra sekunder. Servrarna, EFS och lastbalanseraren finns redan i båda zonerna. Hela kedjan tål alltså att en zon försvinner.
 
 ### Månadsskiftet
 

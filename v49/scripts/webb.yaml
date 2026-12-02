@@ -345,7 +345,7 @@ Resources:
               EOF
               chmod +x /usr/local/bin/nordvik-backup.sh
 
-              # Every night at 02:30 UTC (03:30 in Sweden)
+              # Every night at 02:30 UTC (03:30 Swedish winter time)
               echo "30 2 * * * root /usr/local/bin/nordvik-backup.sh >> /var/log/nordvik-backup.log 2>&1" > /etc/cron.d/nordvik-backup
 
               # Which version and which server answers. Used to follow a rollout.

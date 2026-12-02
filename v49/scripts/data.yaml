@@ -141,7 +141,7 @@ Resources:
 
   # Private and encrypted. Versioning keeps old copies if a file is
   # overwritten, so a server can never destroy a backup.
-  # db/ = nightly database dumps, removed after 30 days.
+  # db/ = nightly database dumps, hidden after 30 days and removed 30 days later.
   # files/ = copy of the uploaded files, old versions removed after 30 days.
   BackupBucket:
     Type: AWS::S3::Bucket
