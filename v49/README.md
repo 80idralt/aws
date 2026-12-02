@@ -16,7 +16,7 @@ Jag började med att läsa verksamhetsunderlaget och räkna på siffrorna. Utifr
 
 Portalen körs på 2 till 6 servrar i två zoner bakom en lastbalanserare. Databasen är en Multi-AZ-databas i RDS och de uppladdade filerna ligger på EFS. Backup av både databasen och filerna läggs i S3 varje natt och sparas i 30 dagar. Fyra IAM-roller styr vem som får göra vad. IT-drift och konsulten kliver in i sina roller med MFA. Servrarna och en Lambda har egna roller utan nycklar. Sex larm skickar mejl till driften.
 
-Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Databasen bytte zon på 28 sekunder. Under last växte gruppen från 2 till 6 servrar och krympte igen. En ny version rullades ut utan avbrott. Ett raderat inlägg och en raderad fil kom tillbaka från backupen. Hela miljön revs och byggdes upp från noll på 25 minuter.
+Jag har testat allt på riktigt. En server dog och ersattes av sig själv. Databasen bytte zon på 28 sekunder. Under last växte gruppen från 2 till 6 servrar och krympte igen. En ny version rullades ut utan avbrott. Ett raderat inlägg och en raderad fil kom tillbaka från backupen. Hela miljön revs och byggdes upp från noll på 25 minuter. Till sist byggde jag den från en ren klon av det här repot, precis som en främling skulle göra.
 
 Allt ligger i regionen eu-north-1 i Stockholm. Driften beräknas kosta 107.65 USD i månaden. Alla resurser heter `nordvik-` följt av syftet, till exempel `nordvik-vpc`, `nordvik-web`, `nordvik-db` och `nordvik-alb`. Backup-bucketen heter `nordvik-backup-80idralt-01`, eftersom S3-namn måste vara unika i hela AWS.
 
@@ -885,6 +885,30 @@ $kid = aws ec2 describe-key-pairs --key-names nordvik-key --query "KeyPairs[0].K
 aws ssm get-parameter --name "/ec2/keypair/$kid" --with-decryption --query Parameter.Value --output text
 ```
 
+### Provat från en ren klon
+
+Till sist följde jag stegen ovan i en ny mapp, med en färsk klon från GitHub. Då visste jag att repot räcker och att inget bara låg kvar på min dator. Klonen hade samma commit som mitt lokala repo.
+
+Mitt i bygget stängde jag VS Code av misstag. Skriptet dog, men CloudFormation fortsatte bygga databasen i AWS. Jag väntade tills den var klar och körde `deploy.ps1` igen. Färdiga stackar gav "No changes" och skriptet fortsatte där det slutade:
+
+```text
+PS> aws cloudformation wait stack-create-complete --stack-name nordvik-data
+PS> .\deploy.ps1 -AlarmEmail $epost
+No changes to deploy. Stack nordvik-iam is up to date
+No changes to deploy. Stack nordvik-data is up to date
+08:47:35 4/6 web
+...
+08:54:28 nordvik-budget done
+Done. The portal: http://nordvik-alb-1618277459.eu-north-1.elb.amazonaws.com
+HTTP 200
+v1 i-0b94b75ef43fd0262 eu-north-1a
+v1 i-0002366edc196dfac eu-north-1b
+```
+
+Jag loggade också in i WordPress admin med lösenordet från Secrets Manager. Det fungerade. Versionen är den låsta 7.1.5:
+
+![WordPress admin efter bygget från klonen](images/wp-admin-fran-klon.png)
+
 ## Filer
 
 | Fil | Vad den gör |
@@ -901,4 +925,5 @@ aws ssm get-parameter --name "/ec2/keypair/$kid" --with-decryption --query Param
 | [images/dashboard-under-lasttest.png](images/dashboard-under-lasttest.png) | Dashboarden när CPU-larmet gick |
 | [images/dashboard-efter-lasttest.png](images/dashboard-efter-lasttest.png) | Dashboarden efter lasttestet |
 | [images/portal-efter-aterstallning.png](images/portal-efter-aterstallning.png) | Portalen efter återställningen från backupen |
+| [images/wp-admin-fran-klon.png](images/wp-admin-fran-klon.png) | WordPress admin efter bygget från en ren klon |
 | [kostnadskalkyl.pdf](kostnadskalkyl.pdf) | Kostnadskalkylen från AWS Pricing Calculator |
