@@ -4,7 +4,7 @@
 
 **Kurs:** AWS, MOV25
 
-**Datum:** 2026-12-02
+**Datum:** 2026-12-03
 
 **Repo:** https://github.com/80idralt/aws/tree/master/v49
 
